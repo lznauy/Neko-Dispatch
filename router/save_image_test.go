@@ -2,6 +2,10 @@ package router
 
 import (
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +17,9 @@ import (
 )
 
 func TestSaveImageDownloadsIntoWorkspace(t *testing.T) {
-	payload := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02}
+	plain := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x01, 0x02, 0x03, 0x04}
+	key := mustTestKey(t)
+	payload := encryptForTest(t, plain, key)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(payload)
 	}))
@@ -22,7 +28,7 @@ func TestSaveImageDownloadsIntoWorkspace(t *testing.T) {
 	base := t.TempDir()
 	r := &Router{opts: Options{WorkDirBase: base}}
 
-	rel, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ID: "m-1", ImageURL: server.URL})
+	rel, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ID: "m-1", ImageURL: server.URL, ImageAESKey: key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,12 +36,15 @@ func TestSaveImageDownloadsIntoWorkspace(t *testing.T) {
 		t.Fatalf("rel = %q", rel)
 	}
 	data, err := os.ReadFile(filepath.Join(base, "chat-1", rel))
-	if err != nil || len(data) != len(payload) {
-		t.Fatalf("stored file mismatch: %v", err)
+	if err != nil {
+		t.Fatalf("stored file missing: %v", err)
+	}
+	if string(data) != string(plain) {
+		t.Fatalf("stored file not decrypted to original: %d bytes", len(data))
 	}
 
 	// A message without ID falls back to a unique timestamped name.
-	rel2, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ImageURL: server.URL})
+	rel2, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ImageURL: server.URL, ImageAESKey: key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,8 +53,42 @@ func TestSaveImageDownloadsIntoWorkspace(t *testing.T) {
 	}
 }
 
+// mustTestKey 生成 Base64 编码的 32 字节测试密钥。
+func mustTestKey(t *testing.T) string {
+	t.Helper()
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(raw)
+}
+
+// encryptForTest 按企业微信约定加密：AES-256-CBC，IV 取 key 前 16 字节，
+// PKCS#7 填充至 32 字节的倍数。
+func encryptForTest(t *testing.T, plain []byte, keyB64 string) []byte {
+	t.Helper()
+	key, _ := base64.StdEncoding.DecodeString(keyB64)
+	pad := 32 - len(plain)%32
+	if pad == 0 {
+		pad = 32
+	}
+	buf := make([]byte, 0, len(plain)+pad)
+	buf = append(buf, plain...)
+	for i := 0; i < pad; i++ {
+		buf = append(buf, byte(pad))
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make([]byte, len(buf))
+	cipher.NewCBCEncrypter(block, key[:16]).CryptBlocks(out, buf)
+	return out
+}
+
 func TestSaveImageSanitizesMessageID(t *testing.T) {
-	payload := []byte{0x01}
+	key := mustTestKey(t)
+	payload := encryptForTest(t, []byte{0x01}, key)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(payload)
 	}))
@@ -54,7 +97,7 @@ func TestSaveImageSanitizesMessageID(t *testing.T) {
 	base := t.TempDir()
 	r := &Router{opts: Options{WorkDirBase: base}}
 	// 恶意 ID 尝试逃出 images/ 目录。
-	rel, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ID: "../../evil", ImageURL: server.URL})
+	rel, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ID: "../../evil", ImageURL: server.URL, ImageAESKey: key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +140,7 @@ func TestSaveImageSurfacesHTTPFailure(t *testing.T) {
 	defer server.Close()
 
 	r := &Router{opts: Options{WorkDirBase: t.TempDir()}}
-	_, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ID: "m-500", ImageURL: server.URL})
+	_, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ID: "m-500", ImageURL: server.URL, ImageAESKey: mustTestKey(t)})
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("err = %v, want HTTP status surfacing", err)
 	}

@@ -13,7 +13,7 @@ func TestParseCallbackImage(t *testing.T) {
 		"chattype": "group",
 		"from": {"userid": "user-1"},
 		"msgtype": "image",
-		"image": {"url": "https://cdn.example.com/img.jpg"}
+		"image": {"url": "https://cdn.example.com/img.jpg", "aeskey": "dGhpcy1pcy1hLTMyLWJ5dGUta2V5LWFhYWFhYWFhYWFhYQ=="}
 	}`)
 	msg, ok := parseCallback(body)
 	if !ok {
@@ -21,6 +21,9 @@ func TestParseCallbackImage(t *testing.T) {
 	}
 	if msg.MsgType != "image" || msg.ImageURL != "https://cdn.example.com/img.jpg" {
 		t.Fatalf("msg = %#v", msg)
+	}
+	if msg.ImageAESKey != "dGhpcy1pcy1hLTMyLWJ5dGUta2V5LWFhYWFhYWFhYWFhYQ==" {
+		t.Fatalf("ImageAESKey = %q", msg.ImageAESKey)
 	}
 	if msg.Text != "" {
 		t.Fatalf("image message should carry no text, got %q", msg.Text)

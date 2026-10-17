@@ -350,10 +350,15 @@ func (r *Router) saveImage(ctx context.Context, chatID string, msg wecom.Message
 	if len(data) == 0 {
 		return "", errors.New("image download: empty body")
 	}
-	if err := os.WriteFile(full, data, 0o644); err != nil {
+	// CDN 上的图片是 AES-256-CBC 加密的，用消息自带的 aeskey 解密。
+	plain, err := decryptImage(data, msg.ImageAESKey)
+	if err != nil {
+		return "", fmt.Errorf("decrypt image: %w", err)
+	}
+	if err := os.WriteFile(full, plain, 0o644); err != nil {
 		return "", err
 	}
-	log.Printf("[router] image saved for %s: %s (%d bytes)", chatID, rel, len(data))
+	log.Printf("[router] image saved for %s: %s (%d bytes, decrypted)", chatID, rel, len(plain))
 	return rel, nil
 }
 

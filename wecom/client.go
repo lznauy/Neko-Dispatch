@@ -73,6 +73,10 @@ type Message struct {
 	Text string
 	// ImageURL 是图片消息的临时下载链接（短时效，收到后应立即下载）。
 	ImageURL string
+	// ImageAESKey 是该图片专属的 Base64 编码 AES-256 密钥。CDN 上的
+	// 文件是 AES-256-CBC 加密的（IV 取解码后密钥前 16 字节，PKCS#7
+	// 按 32 字节对齐填充），下载后必须解密才能得到原始图片。
+	ImageAESKey string
 	// EventType 非空表示这是一条事件而非聊天消息（如进群/退群通知）。
 	EventType string
 	// Raw 保留事件原始 body，供上层解析扩展字段。
@@ -203,9 +207,12 @@ func parseCallback(body json.RawMessage) (Message, bool) {
 		Voice struct {
 			Content string `json:"content"`
 		} `json:"voice,omitempty"`
-		Image struct {
-			URL string `json:"url"`
-		} `json:"image,omitempty"`
+	Image struct {
+		URL string `json:"url"`
+		// AESKey 是 Base64 编码的图片专用密钥：CDN 上的文件是
+		// AES-256-CBC 加密的，下载后须用该密钥解密才能打开。
+		AESKey string `json:"aeskey"`
+	} `json:"image,omitempty"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return Message{}, false
@@ -225,6 +232,7 @@ func parseCallback(body json.RawMessage) (Message, bool) {
 	}
 	if raw.MessageType == "image" {
 		msg.ImageURL = raw.Image.URL
+		msg.ImageAESKey = raw.Image.AESKey
 	}
 	return msg, true
 }
