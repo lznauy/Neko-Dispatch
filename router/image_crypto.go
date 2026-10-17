@@ -21,7 +21,7 @@ func decryptImage(data []byte, aesKeyB64 string) ([]byte, error) {
 	if len(data) == 0 || len(data)%aes.BlockSize != 0 {
 		return nil, fmt.Errorf("encrypted image size %d not a multiple of %d", len(data), aes.BlockSize)
 	}
-	key, err := base64.StdEncoding.DecodeString(aesKeyB64)
+	key, err := decodeAESKey(aesKeyB64)
 	if err != nil {
 		return nil, fmt.Errorf("decode image aeskey: %w", err)
 	}
@@ -35,6 +35,20 @@ func decryptImage(data []byte, aesKeyB64 string) ([]byte, error) {
 	plain := make([]byte, len(data))
 	cipher.NewCBCDecrypter(block, key[:16]).CryptBlocks(plain, data)
 	return stripPKCS7_32(plain)
+}
+
+// decodeAESKey 依次尝试标准与 URL-safe Base64（含/不含 padding）。
+// 线上观察到 aeskey 可能带 -/_ 等字符，标准字母表会报 illegal base64 data。
+func decodeAESKey(s string) ([]byte, error) {
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding,
+		base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		if key, err := enc.DecodeString(s); err == nil {
+			return key, nil
+		}
+	}
+	return nil, errors.New("not valid standard or URL-safe base64")
 }
 
 // stripPKCS7_32 去除按 32 字节对齐的 PKCS#7 填充（官方 SDK 约定），
