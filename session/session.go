@@ -224,6 +224,13 @@ func (s *Session) answerControl(line []byte) {
 
 // Send 提交一轮用户输入。uuid 需在同一会话内唯一。
 func (s *Session) Send(uuid, text string) error {
+	return s.SendImage(uuid, text, nil)
+}
+
+// SendImage 提交一轮用户输入，可附带本地图片文件（相对子进程工作目录的
+// 路径，由调用方保证文件已落盘）。图片以 image content block 传递，
+// headless 端按 [Image #N] marker 约定挂进运行时附件信封。
+func (s *Session) SendImage(uuid, text string, images []string) error {
 	s.seenMu.Lock()
 	if s.closed || s.seen[uuid] {
 		s.seenMu.Unlock()
@@ -234,10 +241,22 @@ func (s *Session) Send(uuid, text string) error {
 	}
 	s.seen[uuid] = true
 	s.seenMu.Unlock()
+
+	var content any = text
+	if len(images) > 0 {
+		blocks := make([]map[string]any, 0, len(images)+1)
+		if text != "" {
+			blocks = append(blocks, map[string]any{"type": "text", "text": text})
+		}
+		for _, path := range images {
+			blocks = append(blocks, map[string]any{"type": "image", "path": path})
+		}
+		content = blocks
+	}
 	return s.send(map[string]any{
 		"type":    "user",
 		"uuid":    uuid,
-		"message": map[string]any{"role": "user", "content": text},
+		"message": map[string]any{"role": "user", "content": content},
 	})
 }
 

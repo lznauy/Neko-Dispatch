@@ -67,10 +67,12 @@ type Message struct {
 	ChatType string
 	// FromUserID 是发送者企业微信 UserID。
 	FromUserID string
-	// MsgType: "text" / "voice" / ... 其他类型。
+	// MsgType: "text" / "voice" / "image" / ... 其他类型。
 	MsgType string
 	// Text 是文本内容（语音消息为转写内容）。
 	Text string
+	// ImageURL 是图片消息的临时下载链接（短时效，收到后应立即下载）。
+	ImageURL string
 	// EventType 非空表示这是一条事件而非聊天消息（如进群/退群通知）。
 	EventType string
 	// Raw 保留事件原始 body，供上层解析扩展字段。
@@ -201,6 +203,9 @@ func parseCallback(body json.RawMessage) (Message, bool) {
 		Voice struct {
 			Content string `json:"content"`
 		} `json:"voice,omitempty"`
+		Image struct {
+			URL string `json:"url"`
+		} `json:"image,omitempty"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return Message{}, false
@@ -217,6 +222,9 @@ func parseCallback(body json.RawMessage) (Message, bool) {
 	}
 	if raw.MessageType == "voice" {
 		msg.Text = raw.Voice.Content
+	}
+	if raw.MessageType == "image" {
+		msg.ImageURL = raw.Image.URL
 	}
 	return msg, true
 }
