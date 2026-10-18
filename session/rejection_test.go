@@ -1,0 +1,117 @@
+package session
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestRejectedInputDoesNotLeaveRunningTurn(t *testing.T) {
+	s := New(Options{}, nil)
+	s.stdin = discardWriter{}
+	if err := s.Send("bad", "   "); err != nil {
+		t.Fatal(err)
+	}
+	var frame wireFrame
+	if err := json.Unmarshal([]byte(`{"type":"system","subtype":"error","error":"empty user message","rejected_uuid":"bad"}`), &frame); err != nil {
+		t.Fatal(err)
+	}
+	var notice string
+	s.observe(&frame, nil, func(final bool, text string) {
+		if final {
+			notice = text
+		}
+	})
+	if s.Stats().State() != StateIdle {
+		t.Fatalf("rejected turn still %s", s.Stats().State())
+	}
+	if !strings.Contains(notice, "empty user message") {
+		t.Fatalf("no rejection delivered: %q", notice)
+	}
+	if s.Snapshot("chat").Turns != 0 {
+		t.Fatal("rejected input counted as executed turn")
+	}
+	s.seenMu.Lock()
+	seen := s.seen["bad"]
+	s.seenMu.Unlock()
+	if seen {
+		t.Fatal("rejected UUID cannot be retried")
+	}
+}
+
+func TestRejectedQueuedInputDoesNotCorruptRunningTurn(t *testing.T) {
+	s := New(Options{}, nil)
+	s.stdin = discardWriter{}
+	for _, id := range []string{"running", "rejected", "accepted"} {
+		if err := s.Send(id, "hello"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Stats().Started("run_1", "m", "thinking")
+	s.Stats().ToolStarted("call1", "read", "path=/first")
+	var frame wireFrame
+	json.Unmarshal([]byte(`{"type":"system","subtype":"error","error":"input queue full","rejected_uuid":"rejected"}`), &frame)
+	s.observe(&frame, nil, nil)
+	s.Stats().Finish(TurnRecord{UserUUID: "running", RunID: "run_1"})
+	snap := s.Snapshot("chat")
+	if snap.Current == nil || snap.Current.UserUUID != "accepted" {
+		t.Fatalf("wrong next turn: %+v", snap.Current)
+	}
+	if snap.Last.ToolCalls != 1 {
+		t.Fatal("rejection cleared current activity")
+	}
+}
+
+func TestFinalRepliesDoNotWaitForObservation(t *testing.T) {
+	s := New(Options{}, nil)
+	s.stdin = discardWriter{}
+	defer s.Close()
+	s.Stats().SetSession("s", map[string]any{"capabilities": []any{"observe.run"}})
+	var replies []string
+	handler := func(final bool, text string) {
+		if final {
+			replies = append(replies, text)
+		}
+	}
+	s.Stats().Send("u1")
+	s.Stats().Started("run_1", "m", "thinking")
+	s.beginRunObservation(TurnRecord{RunID: "run_1", ResultText: "first"}, handler)
+	if len(replies) != 1 || replies[0] != "first" {
+		t.Fatalf("first reply delayed by observation: %v", replies)
+	}
+	s.Stats().Send("u2")
+	s.Stats().Started("run_2", "m", "thinking")
+	s.beginRunObservation(TurnRecord{RunID: "run_2", ResultText: "second"}, handler)
+	s.obsMu.Lock()
+	second := s.pendingRuns["run_2"]
+	first := s.pendingRuns["run_1"]
+	s.obsMu.Unlock()
+	s.applyObservedResponse(second.requestID, json.RawMessage(`{"run":{"id":"run_2"}}`))
+	s.applyObservedResponse(first.requestID, json.RawMessage(`{"run":{"id":"run_1"}}`))
+	s.settleWG.Wait()
+	if strings.Join(replies, ",") != "first,second" {
+		t.Fatalf("reply order/duplicates: %v", replies)
+	}
+}
+
+func TestMissingMessageIDGetsCorrelatableWireUUID(t *testing.T) {
+	s, pr := newBufferedPipeSession(t)
+	if err := s.Send("", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	frames := readAllFramesAfterClose(t, s, pr)
+	var frame struct {
+		UUID string `json:"uuid"`
+	}
+	if err := json.Unmarshal(frames[0], &frame); err != nil {
+		t.Fatal(err)
+	}
+	if frame.UUID == "" {
+		t.Fatal("missing msgid left input uncorrelatable")
+	}
+	rejection := wireFrame{Type: "system", Subtype: "error", RejectedUUID: &frame.UUID, Error: "queue full"}
+	s.observe(&rejection, nil, nil)
+	if s.Stats().State() != StateIdle {
+		t.Fatal("generated UUID did not clear rejected turn")
+	}
+}

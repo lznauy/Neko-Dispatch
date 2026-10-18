@@ -4,26 +4,20 @@ package router
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"log"
-	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
+	"wecom-bot/obs"
 	"wecom-bot/session"
 	"wecom-bot/wecom"
 )
 
 const (
-	seenTTL        = 10 * time.Minute
-	seenMax        = 4096
-	sessionMapFile = ".wecom-sessions.json" // chatID → session_id 映射
+	seenTTL = 10 * time.Minute
+	seenMax = 4096
 	// 恢复会话的子进程在启动后短时间内即异常退出，视为 resume 失败，
 	// 清除映射以便下次新建会话。
 	resumeFailWindow = 15 * time.Second
@@ -36,6 +30,19 @@ type Options struct {
 	WorkDirBase string
 	// SharedWorkDir 非空时，所有会话共用该已存在的工作区（优先于 WorkDirBase）。
 	SharedWorkDir string
+	// DataDir 存放 chatID → session_id 映射。为空则退回工作区目录，
+	// 再退回进程当前目录（仅为兼容旧行为，生产入口总会设置它）。
+	DataDir string
+	// NekocodeSessionsDir 是 NekoCode 的会话根目录（<home>/.nekocode/sessions）。
+	// 非空时，恢复前会校验会话快照仍然存在：NekoCode 会删除没有对话历史的
+	// 空会话，而映射可能还指向它，直接 --resume 会让子进程启动失败并丢掉
+	// 当前这条消息。为空表示无法校验，保持旧行为。
+	NekocodeSessionsDir string
+	// IdleTimeout 是会话空闲多久后回收子进程。零值表示用默认 10 分钟；
+	// 负值表示不回收。回收只结束进程，session_id 映射保留，下条消息恢复会话。
+	IdleTimeout time.Duration
+	// IdleSweep 是空闲扫描间隔，默认 1 分钟。
+	IdleSweep time.Duration
 }
 
 // Router 维护 chatID → *session.Session 映射。
@@ -43,12 +50,24 @@ type Router struct {
 	opts   Options
 	sender *wecom.Client
 
-	mu       sync.Mutex
-	sessions map[string]*entry
+	mu        sync.Mutex
+	sessions  map[string]*entry
+	closed    bool
+	processes sync.WaitGroup
 
 	persistMu sync.Mutex
 	seenMu    sync.Mutex
 	seen      map[string]time.Time
+
+	// obs 是观测事件汇点；Store 与 Live 可为空（只保留内存统计）。
+	obsMu sync.Mutex
+	store *obs.Store
+	live  *obs.Live
+
+	// idleStop 停止空闲回收循环；由 StartIdleReaper 创建。
+	idleStop chan struct{}
+	// now 可在测试中替换，便于推进时间而不真的等待。
+	now func() time.Time
 }
 
 type entry struct {
@@ -57,9 +76,31 @@ type entry struct {
 	lastUsed time.Time
 }
 
+// SetObservability routes observation events to the given store.
+func (r *Router) SetObservability(store *obs.Store, live *obs.Live) {
+	r.obsMu.Lock()
+	r.store, r.live = store, live
+	r.obsMu.Unlock()
+}
+
 // New 创建路由器。sender 用于向群聊投递会话输出。
 func New(opts Options, sender *wecom.Client) *Router {
-	return &Router{opts: opts, sender: sender, sessions: make(map[string]*entry), seen: make(map[string]time.Time)}
+	return &Router{
+		opts: opts, sender: sender,
+		sessions: make(map[string]*entry), seen: make(map[string]time.Time),
+		now: time.Now,
+	}
+}
+
+// emit records one lifecycle event. The dashboard reads the persisted log
+// through Store.Events, so there is no second in-memory copy to keep in sync.
+func (r *Router) emit(kind, chatID, detail string) {
+	r.obsMu.Lock()
+	store := r.store
+	r.obsMu.Unlock()
+	if store != nil {
+		store.EnqueueEvent(kind, chatID, detail)
+	}
 }
 
 // Dispatch 处理一条入站消息。
@@ -109,17 +150,27 @@ func (r *Router) Dispatch(ctx context.Context, sender *wecom.Client, reqID strin
 	if err := sess.Send(msg.ID, text); err != nil {
 		log.Printf("[router] send to session %s: %v", chatID, err)
 		_ = sender.SendMarkdown(ctx, chatID, "会话已断开，请重新发送消息。")
-		r.drop(chatID)
+		r.dropSession(chatID, sess)
 	}
 }
 
-// sessionFor 返回 chatID 对应的会话，不存在则创建。
+// sessionFor 返回 chatID 对应的会话，不存在或已退出则创建。
 func (r *Router) sessionFor(ctx context.Context, chatID string) (*session.Session, error) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	if e, ok := r.sessions[chatID]; ok {
+	if r.closed {
+		r.mu.Unlock()
+		return nil, errors.New("router closed")
+	}
+	if e, ok := r.sessions[chatID]; ok && e.sess.Stats().State() != session.StateDead {
 		e.lastUsed = time.Now()
+		r.mu.Unlock()
 		return e.sess, nil
+	}
+	// A dead slot is kept in the router map only until the next message
+	// replaces it; obs.Live already dropped it when the process exited.
+	var stale *entry
+	if e, ok := r.sessions[chatID]; ok {
+		stale = e
 	}
 	opts := r.opts.Session
 	if r.opts.SharedWorkDir != "" {
@@ -127,8 +178,14 @@ func (r *Router) sessionFor(ctx context.Context, chatID string) (*session.Sessio
 	} else {
 		opts.Dir = r.workDir(chatID)
 	}
-	// 尝试恢复上次（或上次进程生命周期内）的会话。
+	// 尝试恢复上次（或上次进程生命周期内）的会话。映射可能指向一个已被
+	// NekoCode 删除的空会话；先校验，避免带着必然失败的 --resume 启动进程。
 	opts.ResumeSessionID = r.loadSessionID(chatID)
+	if opts.ResumeSessionID != "" && !r.resumeTargetExists(opts.ResumeSessionID) {
+		log.Printf("[router] session %s no longer exists on disk, starting a new session", opts.ResumeSessionID)
+		r.saveSessionID(chatID, "")
+		opts.ResumeSessionID = ""
+	}
 	resumed := opts.ResumeSessionID
 	startedAt := time.Now()
 	opts.OnSession = func(id string) {
@@ -138,17 +195,40 @@ func (r *Router) sessionFor(ctx context.Context, chatID string) (*session.Sessio
 		if resumed != "" && err != nil && time.Since(startedAt) < resumeFailWindow {
 			// 恢复失败，清除映射回退到新建会话。
 			log.Printf("[router] resume %s failed, falling back to new session: %v", resumed, err)
+			r.emit("session_resume_failed", chatID, err.Error())
 			r.saveSessionID(chatID, "")
 		}
 		log.Printf("[router] session %s exited: %v", chatID, err)
-		r.drop(chatID)
 	}
-	sess := session.New(opts)
+	// The observer must be created together with the session so it always
+	// receives the session's own Stats; assigning opts.Observer after New
+	// would be ignored because New copies its options.
+	sess := session.New(opts, func(stats *session.Stats) session.Observer {
+		return r.newObserver(chatID, r.live, stats)
+	})
 	if err := sess.Start(ctx, r.frameHandler(chatID)); err != nil {
+		r.live.ForgetSession(chatID, sess.Stats())
+		sess.Close()
+		r.mu.Unlock()
+		// A process that never came up leaves no trace in the event log
+		// otherwise; the caller gets the error, but a restart later cannot
+		// tell why the chat was failing.
+		r.emit("session_start_failed", chatID, err.Error())
 		return nil, err
 	}
+	r.processes.Add(1)
+	go func() {
+		defer r.processes.Done()
+		sess.Wait()
+	}()
 	r.sessions[chatID] = &entry{sess: sess, chatID: chatID, lastUsed: time.Now()}
 	log.Printf("[router] session created: %s (total %d)", chatID, len(r.sessions))
+	r.mu.Unlock()
+	if stale != nil {
+		// The replaced process already exited; Close is idempotent and
+		// releases its pipes and observation poller.
+		stale.sess.Close()
+	}
 	return sess, nil
 }
 
@@ -168,36 +248,6 @@ func (r *Router) frameHandler(chatID string) session.Handler {
 	}
 }
 
-// workDir 返回并确保会话独立工作目录存在。
-func (r *Router) workDir(chatID string) string {
-	if r.opts.WorkDirBase == "" {
-		return ""
-	}
-	dir := fmt.Sprintf("%s/%s", r.opts.WorkDirBase, chatID)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		log.Printf("[router] create workdir %s: %v", dir, err)
-		return ""
-	}
-	return dir
-}
-
-// dirFor 返回会话的工作目录（不创建）：共享工作区优先，其次按群子目录；
-// 都未配置时回退进程当前目录（与 sessionFor 的 opts.Dir 为空继承 cwd 一致）。
-func (r *Router) dirFor(chatID string) string {
-	if r.opts.SharedWorkDir != "" {
-		return r.opts.SharedWorkDir
-	}
-	if dir := r.workDir(chatID); dir != "" {
-		return dir
-	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		log.Printf("[router] getwd: %v", err)
-		return "."
-	}
-	return cwd
-}
-
 // truncateLog 返回按 rune 截断到 50 字符的日志预览，避免切在 UTF-8
 // 多字节序列中间产生乱码。
 func truncateLog(text string) string {
@@ -208,169 +258,36 @@ func truncateLog(text string) string {
 	return text
 }
 
-// parseFileCommand 解析 "/file [路径]" 命令（@机器人 前缀已在 Dispatch 剥离，
-// 故要求命令位于文本开头，避免把提及该命令的普通对话误判为文件请求）。
-// 返回 arg 为空表示 "/file" 不带参数。
-func parseFileCommand(text string) (arg string, ok bool) {
-	rest, ok := strings.CutPrefix(text, "/file")
-	if !ok {
-		return "", false
-	}
-	if rest != "" && !strings.HasPrefix(rest, " ") && !strings.HasPrefix(rest, "\t") {
-		return "", false // 避免误匹配 "/filexxx" 之类文本
-	}
-	return strings.TrimSpace(rest), true
-}
-
-// sendFile 把工作区文件上传并发送到会话。
-func (r *Router) sendFile(ctx context.Context, sender *wecom.Client, reqID, chatID, arg string) {
-	base := r.dirFor(chatID)
-	if arg == "" {
-		_ = sender.ReplyText(ctx, reqID, "工作目录: "+base)
-		return
-	}
-	full := filepath.Clean(arg)
-	if !filepath.IsAbs(full) {
-		full = filepath.Join(filepath.Clean(base), full)
-	}
-	// 只允许访问工作目录内的文件，禁止越界。
-	if full != filepath.Clean(base) && !strings.HasPrefix(full, filepath.Clean(base)+string(os.PathSeparator)) {
-		_ = sender.ReplyText(ctx, reqID, "只能发送工作区内的文件。")
-		return
-	}
-	info, err := os.Stat(full)
-	if err != nil {
-		_ = sender.ReplyText(ctx, reqID, "文件不存在: "+arg)
-		return
-	}
-	if info.IsDir() {
-		_ = sender.ReplyText(ctx, reqID, "不能发送目录: "+arg)
-		return
-	}
-	data, err := os.ReadFile(full)
-	if err != nil {
-		_ = sender.ReplyText(ctx, reqID, "读取失败: "+err.Error())
-		return
-	}
-	_ = sender.ReplyText(ctx, reqID, "文件上传中…")
-	mediaID, err := sender.UploadMedia(ctx, "file", filepath.Base(full), data)
-	if err != nil {
-		log.Printf("[router] upload %s: %v", full, err)
-		_ = sender.SendMarkdown(ctx, chatID, "文件上传失败: "+err.Error())
-		return
-	}
-	if err := sender.SendFile(ctx, chatID, mediaID); err != nil {
-		log.Printf("[router] send file to %s: %v", chatID, err)
-		_ = sender.SendMarkdown(ctx, chatID, "文件发送失败: "+err.Error())
-		return
-	}
-	log.Printf("[router] file sent to %s: %s (%d bytes)", chatID, full, len(data))
-}
-
-// dispatchImage 处理图片消息：CDN 链接短时效，先落盘到会话工作区的
-// images/ 子目录，再以相对路径随 image block 发给 headless 子进程
-// （headless 端约束图片必须在 cwd 之内，群工作区正符合该约定）。
-func (r *Router) dispatchImage(ctx context.Context, sender *wecom.Client, reqID, chatID string, msg wecom.Message) {
-	if chatID == "" || msg.ImageURL == "" {
-		return
-	}
-	log.Printf("[router] image message: chat=%s from=%s", chatID, msg.FromUserID)
-	caption := msg.Text
-	// 群图 caption 与文本消息一致地剥离 @机器人 前缀。
-	if msg.IsGroup() && strings.HasPrefix(caption, "@") {
-		body := strings.TrimPrefix(caption, "@")
-		if i := strings.IndexAny(body, " \t\n"); i >= 0 {
-			caption = strings.TrimLeft(body[i+1:], " \t")
-		} else {
-			caption = ""
-		}
-	}
-	log.Printf("[router] image caption: %q", truncateLog(caption))
-
-	sess, err := r.sessionFor(ctx, chatID)
-	if err != nil {
-		log.Printf("[router] session for %s: %v", chatID, err)
-		_ = sender.ReplyText(ctx, reqID, "会话创建失败: "+err.Error())
-		return
-	}
-	rel, err := r.saveImage(ctx, chatID, msg)
-	if err != nil {
-		log.Printf("[router] download image for %s: %v", chatID, err)
-		_ = sender.ReplyText(ctx, reqID, "图片下载失败，请重发。")
-		return
-	}
-	if err := sess.SendImage(msg.ID, caption, []string{rel}); err != nil {
-		log.Printf("[router] send image to session %s: %v", chatID, err)
-		_ = sender.SendMarkdown(ctx, chatID, "会话已断开，请重新发送消息。")
-		r.drop(chatID)
-	}
-}
-
-// saveImage 下载 CDN 图片到会话工作区 images/ 下，返回相对工作区的路径。
-func (r *Router) saveImage(ctx context.Context, chatID string, msg wecom.Message) (string, error) {
-	base := r.dirFor(chatID)
-	dir := filepath.Join(base, "images")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
-	}
-	name := strings.Map(func(r rune) rune {
-		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
-			return r
-		}
-		return -1 // 剔除路径分隔符等非预期字符，防止 msg.ID 逃出 images/ 目录
-	}, msg.ID)
-	if name == "" {
-		name = fmt.Sprintf("img-%d", time.Now().UnixNano())
-	}
-	rel := filepath.Join("images", name+".jpg")
-	full := filepath.Join(base, rel)
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, msg.ImageURL, nil)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wecom-bot/1.0)")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("image download: HTTP %d", resp.StatusCode)
-	}
-	// Read one byte past the cap so oversized images are detected instead of
-	// being silently truncated into a corrupt file.
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20+1))
-	if err != nil {
-		return "", err
-	}
-	if len(data) > 20<<20 {
-		return "", errors.New("image exceeds 20 MiB limit")
-	}
-	if len(data) == 0 {
-		return "", errors.New("image download: empty body")
-	}
-	// CDN 上的图片是 AES-256-CBC 加密的，用消息自带的 aeskey 解密。
-	plain, err := decryptImage(data, msg.ImageAESKey)
-	if err != nil {
-		return "", fmt.Errorf("decrypt image: %w", err)
-	}
-	if err := os.WriteFile(full, plain, 0o644); err != nil {
-		return "", err
-	}
-	log.Printf("[router] image saved for %s: %s (%d bytes, decrypted)", chatID, rel, len(plain))
-	return rel, nil
-}
-
 // drop 删除并关闭会话。
 func (r *Router) drop(chatID string) {
+	if e, ok := r.take(chatID); ok {
+		e.sess.Close()
+	}
+}
+
+// dropSession closes only the process whose send failed. Another request may
+// already have replaced the routing slot while the failure notice was sent.
+func (r *Router) dropSession(chatID string, failed *session.Session) {
+	r.mu.Lock()
+	e, ok := r.sessions[chatID]
+	if ok && e.sess == failed {
+		delete(r.sessions, chatID)
+	}
+	r.mu.Unlock()
+	if ok && e.sess == failed {
+		e.sess.Close()
+	}
+}
+
+// take removes the chat from the routing table and returns its entry. The
+// session id mapping on disk is left alone: it is what lets the next message
+// resume the same conversation in a fresh subprocess.
+func (r *Router) take(chatID string) (*entry, bool) {
 	r.mu.Lock()
 	e, ok := r.sessions[chatID]
 	delete(r.sessions, chatID)
 	r.mu.Unlock()
-	if ok {
-		e.sess.Close()
-	}
+	return e, ok
 }
 
 // Count 返回活跃会话数。
@@ -383,6 +300,11 @@ func (r *Router) Count() int {
 // Close 关闭所有会话。
 func (r *Router) Close() {
 	r.mu.Lock()
+	r.closed = true
+	if r.idleStop != nil {
+		close(r.idleStop)
+		r.idleStop = nil
+	}
 	entries := make([]*entry, 0, len(r.sessions))
 	for _, e := range r.sessions {
 		entries = append(entries, e)
@@ -392,57 +314,9 @@ func (r *Router) Close() {
 	for _, e := range entries {
 		e.sess.Close()
 	}
-}
-
-// sessionMapPath 返回 chatID → session_id 映射文件路径：
-// 共享工作区或 WorkDirBase 下，都未配置则放当前目录。
-func (r *Router) sessionMapPath() string {
-	switch {
-	case r.opts.SharedWorkDir != "":
-		return filepath.Join(r.opts.SharedWorkDir, sessionMapFile)
-	case r.opts.WorkDirBase != "":
-		return filepath.Join(r.opts.WorkDirBase, sessionMapFile)
-	default:
-		return sessionMapFile
-	}
-}
-
-// loadSessionID 读取 chatID 上次使用的 session_id。
-func (r *Router) loadSessionID(chatID string) string {
-	r.persistMu.Lock()
-	defer r.persistMu.Unlock()
-	data, err := os.ReadFile(r.sessionMapPath())
-	if err != nil {
-		return ""
-	}
-	var m map[string]string
-	if json.Unmarshal(data, &m) != nil {
-		return ""
-	}
-	return m[chatID]
-}
-
-// saveSessionID 记录（或传空清除）chatID 的 session_id。
-func (r *Router) saveSessionID(chatID, id string) {
-	r.persistMu.Lock()
-	defer r.persistMu.Unlock()
-	path := r.sessionMapPath()
-	m := make(map[string]string)
-	if data, err := os.ReadFile(path); err == nil {
-		_ = json.Unmarshal(data, &m)
-	}
-	if id == "" {
-		delete(m, chatID)
-	} else {
-		m[chatID] = id
-	}
-	data, err := json.Marshal(m)
-	if err != nil {
-		return
-	}
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		log.Printf("[router] persist session map: %v", err)
-	}
+	// Include processes already removed by an idle sweep or a failed send:
+	// their exit callbacks may still be finishing outside the routing lock.
+	r.processes.Wait()
 }
 
 // accept 抑制回调重投递（msgid 去重，带 TTL 与容量上限）。

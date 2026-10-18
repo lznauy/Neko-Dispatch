@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"sync"
 	"testing"
 )
 
@@ -18,7 +17,8 @@ func newBufferedPipeSession(t *testing.T) (*Session, *os.File) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Session{seen: make(map[string]bool), stdin: pw, writeMu: sync.Mutex{}}
+	s := New(Options{}, nil)
+	s.stdin = pw
 	t.Cleanup(func() { _ = pw.Close(); _ = pr.Close() })
 	return s, pr
 }

@@ -1,0 +1,157 @@
+package session
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"testing"
+)
+
+func TestQueuedTurnsKeepSeparateState(t *testing.T) {
+	st := NewStats()
+	st.SetSession("session-1", nil)
+	st.Send("u1")
+	st.Started("run_1", "m1", "thinking")
+	st.ToolStarted("call1", "read", "path=/first")
+	st.Send("u2")
+	if got := st.Snapshot("chat").Current.UserUUID; got != "u1" {
+		t.Fatalf("queued send replaced active turn: %s", got)
+	}
+	first := st.Finish(TurnRecord{UserUUID: "u1", RunID: "run_1"})
+	if first.ToolCalls != 1 || len(first.Activities) != 1 {
+		t.Fatalf("first turn lost activity: %+v", first)
+	}
+	snap := st.Snapshot("chat")
+	if snap.Current == nil || snap.Current.UserUUID != "u2" || snap.State != StateRunning {
+		t.Fatalf("queued turn lost: %+v", snap)
+	}
+	st.Started("run_2", "m2", "thinking")
+	second := st.Finish(TurnRecord{UserUUID: "u2", RunID: "run_2"})
+	if second.ToolCalls != 0 || len(second.Activities) != 0 || second.RunID != "run_2" {
+		t.Fatalf("second turn inherited first: %+v", second)
+	}
+}
+
+func TestContextResponseEnvelope(t *testing.T) {
+	s := New(Options{}, nil)
+	s.obsMu.Lock()
+	s.markRequestLocked("obs-ctx-test")
+	s.obsMu.Unlock()
+	var frame wireFrame
+	if err := json.Unmarshal([]byte(`{"type":"control_response","response":{"subtype":"success","request_id":"obs-ctx-test","response":{"context":{"budget":100,"used":25}}}}`), &frame); err != nil {
+		t.Fatal(err)
+	}
+	s.observeControlResponse(&frame)
+	if got := s.Stats().Context(); got == nil || got.Budget != 100 || got.Used != 25 {
+		t.Fatalf("context response discarded: %+v", got)
+	}
+}
+
+type checkingWriter struct {
+	t *testing.T
+	s *Session
+}
+
+func (w checkingWriter) Write(p []byte) (int, error) {
+	w.t.Helper()
+	snap := w.s.Snapshot("chat")
+	if snap.Current == nil || snap.Current.UserUUID != "fast" {
+		w.t.Error("stdin written before turn state registered")
+	}
+	return len(p), nil
+}
+func (checkingWriter) Close() error { return nil }
+func TestSendRegistersTurnBeforeWriting(t *testing.T) {
+	s := New(Options{}, nil)
+	s.stdin = checkingWriter{t, s}
+	if err := s.Send("fast", "hello"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestObservationSettlementDoesNotEraseNextTurn(t *testing.T) {
+	s := New(Options{}, nil)
+	s.stdin = discardWriter{}
+	s.Stats().SetSession("session-1", map[string]any{"capabilities": []any{"observe.run"}})
+	s.Stats().Send("u1")
+	s.Stats().Started("run_1", "m1", "thinking")
+	s.Stats().ToolStarted("call1", "read", "path=/first")
+	s.Stats().Send("u2")
+	s.beginRunObservation(TurnRecord{UserUUID: "u1", RunID: "run_1"}, nil)
+	s.Stats().Started("run_2", "m2", "thinking")
+	s.Stats().ToolStarted("call2", "shell", "command=second")
+	s.obsMu.Lock()
+	pending := s.pendingRuns["run_1"]
+	s.obsMu.Unlock()
+	if pending == nil {
+		t.Fatal("missing pending observation")
+	}
+	s.applyObservedResponse(pending.requestID, json.RawMessage(`{"run":{"id":"run_1","tools":1}}`))
+	snap := s.Snapshot("chat")
+	if snap.Current == nil || snap.Current.RunID != "run_2" || snap.State != StateRunning {
+		t.Fatalf("late settlement erased next turn: %+v", snap)
+	}
+	if snap.Last == nil || snap.Last.Model != "m1" || len(snap.Last.Activities) != 1 || snap.Last.Activities[0].CallID != "call1" {
+		t.Fatalf("settlement borrowed next turn state: %+v", snap.Last)
+	}
+	acts := s.Stats().Activities()
+	if len(acts) != 1 || acts[0].CallID != "call2" {
+		t.Fatalf("next activities corrupted: %+v", acts)
+	}
+	s.Stats().Died(nil)
+}
+
+type discardWriter struct{}
+
+func (discardWriter) Write(p []byte) (int, error) { return io.Discard.Write(p) }
+func (discardWriter) Close() error                { return nil }
+
+func TestContextPollingDoesNotExtendIdleLifetime(t *testing.T) {
+	st := NewStats()
+	st.Send("u1")
+	st.Finish(TurnRecord{})
+	before := st.LastActivity()
+	st.ContextUpdated(ContextSnapshot{Budget: 100, Used: 25})
+	if !st.LastActivity().Equal(before) {
+		t.Fatal("read-only context polling extends idle lifetime")
+	}
+}
+
+func TestDelayedSettlementDoesNotReviveExitedSession(t *testing.T) {
+	st := NewStats()
+	st.Send("u1")
+	rec := st.Capture(TurnRecord{RunID: "run_1"})
+	st.Died(nil)
+	st.Finish(rec)
+	if st.State() != StateDead {
+		t.Fatal("settlement revived dead process")
+	}
+}
+
+func TestWaitDrainsPendingSettlementBeforeExit(t *testing.T) {
+	bin := writeFake(t, `read -r user
+ echo '{"type":"system","subtype":"init","session_id":"sess","run_id":"run_1","capabilities":["observe.run"]}'
+ echo '{"type":"result","user_message_uuid":"u1","run_id":"run_1","result":"done"}'
+ read -r observation
+ exit 0`)
+	s := New(Options{Bin: bin}, nil)
+	var delivered bool
+	if err := s.Start(context.Background(), func(final bool, text string) {
+		if final {
+			delivered = true
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Send("u1", "hello"); err != nil {
+		t.Fatal(err)
+	}
+	s.Wait()
+	if !delivered {
+		t.Fatal("Wait returned before final callback")
+	}
+	if s.Stats().State() != StateDead {
+		t.Fatal("settlement revived exited process")
+	}
+	s.Close()
+}

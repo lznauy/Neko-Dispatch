@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wecom-bot · 观测</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <svg class="cat" viewBox="0 0 32 32" aria-hidden="true">
+      <path d="M6 12 L7.5 4.5 L13 8.5 H19 L24.5 4.5 L26 12 C28 15 28 21 26 24 C24 28 20 29 16 29 C12 29 8 28 6 24 C4 21 4 15 6 12 Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+      <circle cx="12" cy="17" r="1.6" fill="currentColor"/>
+      <circle cx="20" cy="17" r="1.6" fill="currentColor"/>
+    </svg>
+    <span class="brand-name">wecom-bot</span>
+    <span class="brand-sub">observability</span>
+  </div>
+  <nav class="tabs" aria-label="主导航">
+    <a href="#/overview" data-tab="overview">概览</a>
+    <a href="#/sessions" data-tab="sessions">会话</a>
+    <a href="#/turns" data-tab="turns">轮次</a>
+    <a href="#/events" data-tab="events">事件</a>
+  </nav>
+  <div class="connections" aria-label="连接状态">
+    <div class="conn pending" id="upstream" role="status"><span class="dot" aria-hidden="true"></span><span id="upstream-text">企微连接中</span></div>
+    <div class="conn pending" id="conn" role="status"><span class="dot" aria-hidden="true"></span><span id="conn-text">实时连接中</span></div>
+  </div>
+</header>
+
+<main id="app"></main>
+
+<footer class="foot">
+  <span>只读观测 · 默认 127.0.0.1 · 轮次详情包含对话内容</span>
+  <span id="updated" class="mono">等待首次取数</span>
+</footer>
+
+<script src="/app.js"></script>
+</body>
+</html>

@@ -55,6 +55,34 @@
 | `-bin` | `NEKOCODE_BIN` | `nekocode-tui` | nekocode CLI 可执行文件路径 |
 | `-workdir` | `WECOM_WORKDIR` | 进程当前目录 | 每群独立工作区的父目录，会话目录为 `<workdir>/<chatID>` |
 | `-shared-workdir` | `WECOM_SHARED_WORKDIR` | — | 所有群共用的已存在工作区；设置后忽略 `-workdir` 的按群划分 |
+| `-obs-addr` | `WECOM_OBS_ADDR` | `127.0.0.1:8766` | 观测面板监听地址；设为空则关闭面板 |
+| `-obs-token` | `WECOM_OBS_TOKEN` | — | 面板 Bearer token（可选，`/healthz` 免鉴权） |
+| `-stats-dir` | `WECOM_STATS_DIR` | `~/.wecom-bot` | 观测统计 SQLite 目录 |
+| — | `WECOM_DATA_DIR` | `~/.wecom-bot` | 数据目录（库与会话映射）；相对路径按 `$HOME` 解析 |
+| `-idle-timeout` | — | `10m` | 会话空闲多久后结束子进程；`0` 用默认值，负数表示不回收。下条消息会以 `--resume` 接着原会话 |
+
+## 观测面板
+
+本地只读面板，展示每个 headless 子进程的执行情况、token 消耗与当前上下文构成：
+
+```
+http://127.0.0.1:8766/
+```
+
+- **概览**：活跃会话、所选时间段（默认近 3 小时）的轮次/失败、缓存命中率、输入/输出 token、P50/P95 耗时、token 堆叠图。
+- **会话**：每个 chatID 的子进程状态（运行/空闲/已退出）、模型、pid、轮次、上下文占用条。
+- **会话详情**：实时执行流水（工具、推理、阶段）、轮次明细、上下文分段（系统提示/工具定义/待办/Skills/Memory/归档/对话消息/剩余）、当前轮状态。
+- **轮次 / 事件**：近 7 天轮次表与生命周期事件。
+- **实时更新**：`/api/stream` SSE 每秒推送一次快照；历史数据来自 SQLite，daemon 重启不丢。
+
+数据口径：**每轮 token 取 `result.nekocode_usage` 的 Turn\* 字段累加**；运行中的轮次要等 result 结算，
+面板会明确标注“完成后结算”而不是显示 0。上下文分段来自 NekoCode 的 `context.snapshot`
+（需要较新的 NekoCode；旧版本自动降级为仅显示用量）。
+
+统计库无法打开时，面板继续显示实时会话与上下文；历史轮次和事件为空，`/healthz.storageError` 报告存储不可用。
+
+其他端点：`/metrics`（Prometheus 文本）、`/healthz`、`/api/overview`、`/api/sessions`、
+`/api/sessions/{chatId}`、`/api/turns`、`/api/events`。会话流水包含工具参数摘要；轮次详情可按需读取 NekoCode 记录中的用户输入与模型回复。请按包含对话内容的面板配置访问权限。
 
 ## 部署（Docker）
 
@@ -72,6 +100,11 @@ docker-compose 挂载：
 
 - `../NekoCode:/opt/NekoCode:ro` — NekoCode 源码，用于构建 CLI
 - `./workspace:/app/workspace` — 工作区持久化目录
+- `./data:/app/data` — 会话映射与观测统计（SQLite），重启后保留历史；容器设置 `WECOM_DATA_DIR=/app/data`
+- `./data/nekocode-sessions:/root/.nekocode/sessions` — NekoCode 会话快照和 run 记录，容器重建后仍可恢复会话及重建统计
+
+面板通过 `127.0.0.1:8766:8766` 映射到宿主机，默认只绑定本机。需要在内网其他机器访问时，
+设置 `WECOM_OBS_TOKEN` 并自行调整端口绑定。浏览器首次访问会跳转到登录页，输入 Token 后通过 HttpOnly、SameSite Cookie 登录，有效期 12 小时；API 仍支持 `Authorization: Bearer <token>`。远程访问建议通过 HTTPS 或 SSH 转发，HTTPS 下 Cookie 自动启用 Secure。
 
 ## 安装
 

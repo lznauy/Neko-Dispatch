@@ -9,8 +9,20 @@ services:
       WECOM_BOT_SECRET: ${WECOM_BOT_SECRET}
       # 每群独立工作区的父目录
       WECOM_WORKDIR: /app/workspace
+      # 面板在容器内监听，由下方端口映射限制为宿主机本地访问
+      WECOM_OBS_ADDR: ${WECOM_OBS_ADDR:-0.0.0.0:8766}
+      WECOM_OBS_TOKEN: ${WECOM_OBS_TOKEN:-}
+      WECOM_DATA_DIR: /app/data
+      WECOM_STATS_DIR: /app/data/obs
+    ports:
+      # 127.0.0.1 绑定保证面板不对外暴露
+      - "127.0.0.1:8766:8766"
     volumes:
       # NekoCode 源码（只读），首次启动自动构建 nekocode-tui
       - ../NekoCode:/opt/NekoCode:ro
       # 工作区：每个群一个子目录，如 /app/workspace/<chatid>/
       - ./workspace:/app/workspace
+      # 会话映射与观测统计（SQLite）持久化
+      - ./data:/app/data
+      # --resume 与统计重建依赖 NekoCode 的会话快照和 run 记录
+      - ./data/nekocode-sessions:/root/.nekocode/sessions
