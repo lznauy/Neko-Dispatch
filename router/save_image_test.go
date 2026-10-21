@@ -28,7 +28,7 @@ func TestSaveImageDownloadsIntoWorkspace(t *testing.T) {
 	base := t.TempDir()
 	r := &Router{opts: Options{WorkDirBase: base}}
 
-	rel, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ID: "m-1", ImageURL: server.URL, ImageAESKey: key})
+	rel, err := r.saveImage(context.Background(), "chat-1", "m-1", wecom.Image{URL: server.URL, AESKey: key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestSaveImageDownloadsIntoWorkspace(t *testing.T) {
 	}
 
 	// A message without ID falls back to a unique timestamped name.
-	rel2, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ImageURL: server.URL, ImageAESKey: key})
+	rel2, err := r.saveImage(context.Background(), "chat-1", "", wecom.Image{URL: server.URL, AESKey: key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestSaveImageSanitizesMessageID(t *testing.T) {
 	base := t.TempDir()
 	r := &Router{opts: Options{WorkDirBase: base}}
 	// 恶意 ID 尝试逃出 images/ 目录。
-	rel, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ID: "../../evil", ImageURL: server.URL, ImageAESKey: key})
+	rel, err := r.saveImage(context.Background(), "chat-1", "../../evil", wecom.Image{URL: server.URL, AESKey: key})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -121,7 +121,7 @@ func TestSaveImageRejectsOversized(t *testing.T) {
 	defer server.Close()
 
 	r := &Router{opts: Options{WorkDirBase: t.TempDir()}}
-	_, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ID: "m-big", ImageURL: server.URL})
+	_, err := r.saveImage(context.Background(), "chat-1", "m-big", wecom.Image{URL: server.URL})
 	if err == nil || !strings.Contains(err.Error(), "20 MiB") {
 		t.Fatalf("err = %v, want size-limit rejection", err)
 	}
@@ -140,7 +140,7 @@ func TestSaveImageSurfacesHTTPFailure(t *testing.T) {
 	defer server.Close()
 
 	r := &Router{opts: Options{WorkDirBase: t.TempDir()}}
-	_, err := r.saveImage(context.Background(), "chat-1", wecom.Message{ID: "m-500", ImageURL: server.URL, ImageAESKey: mustTestKey(t)})
+	_, err := r.saveImage(context.Background(), "chat-1", "m-500", wecom.Image{URL: server.URL, AESKey: mustTestKey(t)})
 	if err == nil || !strings.Contains(err.Error(), "500") {
 		t.Fatalf("err = %v, want HTTP status surfacing", err)
 	}

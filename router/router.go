@@ -26,6 +26,8 @@ const (
 // Options 路由器配置。
 type Options struct {
 	Session session.Options
+	// BotNames contains the exact display names and aliases stripped from group messages.
+	BotNames []string
 	// WorkDirBase 是每群独立工作目录的父目录；为空则全部共用进程 cwd。
 	WorkDirBase string
 	// SharedWorkDir 非空时，所有会话共用该已存在的工作区（优先于 WorkDirBase）。
@@ -85,6 +87,13 @@ func (r *Router) SetObservability(store *obs.Store, live *obs.Live) {
 
 // New 创建路由器。sender 用于向群聊投递会话输出。
 func New(opts Options, sender *wecom.Client) *Router {
+	names := make([]string, 0, len(opts.BotNames))
+	for _, name := range opts.BotNames {
+		if name = strings.TrimSpace(name); name != "" {
+			names = append(names, name)
+		}
+	}
+	opts.BotNames = names
 	return &Router{
 		opts: opts, sender: sender,
 		sessions: make(map[string]*entry), seen: make(map[string]time.Time),
@@ -114,44 +123,62 @@ func (r *Router) Dispatch(ctx context.Context, sender *wecom.Client, reqID strin
 		return // 重复投递，静默丢弃
 	}
 	chatID := msg.ChatTarget()
-	// 图片消息：Text 为空，下载后以 image block 送入会话。
-	if msg.MsgType == "image" {
-		r.dispatchImage(ctx, sender, reqID, chatID, msg)
+	if chatID == "" {
 		return
 	}
-	if chatID == "" || msg.Text == "" {
-		return
-	}
-	// 群聊文本带 @机器人 前缀（如 "@Bot 你好"），剥离后再做命令匹配 / 交给模型。
-	text := msg.Text
-	if msg.IsGroup() && strings.HasPrefix(text, "@") {
-		body := strings.TrimPrefix(text, "@")
-		if i := strings.IndexAny(body, " \t\n"); i >= 0 {
-			text = strings.TrimLeft(body[i+1:], " \t")
-		} else {
-			text = "" // 只有 @机器人 没有正文
-		}
-	}
-	if text == "" {
-		return
-	}
-	preview := truncateLog(text)
-	log.Printf("[router] message: chat=%s from=%s text=%q", chatID, msg.FromUserID, preview)
-	if arg, ok := parseFileCommand(text); ok {
+	msg = normalizeMessage(msg, r.opts.BotNames...)
+	// Commands use the current instruction only, even when quoting images.
+	if arg, ok := parseFileCommand(msg.Text); ok {
 		r.sendFile(ctx, sender, reqID, chatID, arg)
 		return
 	}
+	text := messageText(msg)
+	if text == "" && len(msg.Images) == 0 {
+		return
+	}
+	preview := truncateLog(text)
+	log.Printf("[router] message: chat=%s from=%s text=%q images=%d", chatID, msg.FromUserID, preview, len(msg.Images))
 	sess, err := r.sessionFor(ctx, chatID)
 	if err != nil {
 		log.Printf("[router] session for %s: %v", chatID, err)
 		_ = sender.ReplyText(ctx, reqID, "会话创建失败: "+err.Error())
 		return
 	}
-	if err := sess.Send(msg.ID, text); err != nil {
+	paths, err := r.saveImages(ctx, chatID, msg.ID, msg.Images)
+	if err != nil {
+		log.Printf("[router] download images for %s: %v", chatID, err)
+		_ = sender.ReplyText(ctx, reqID, "图片下载失败，请重发。")
+		return
+	}
+	if err := sess.SendImage(msg.ID, text, paths); err != nil {
 		log.Printf("[router] send to session %s: %v", chatID, err)
 		_ = sender.SendMarkdown(ctx, chatID, "会话已断开，请重新发送消息。")
 		r.dropSession(chatID, sess)
 	}
+}
+
+// normalizeMessage prepares text and attachments once for routing and delivery.
+// Quoted context stays separate so it cannot become command arguments.
+func normalizeMessage(msg wecom.Message, names ...string) wecom.Message {
+	if msg.IsGroup() {
+		msg.Text = stripGroupMentions(msg.Text, names...)
+		msg.QuotedText = stripGroupMentions(msg.QuotedText, names...)
+	}
+	msg.Images = msg.ImageAttachments()
+	return msg
+}
+
+// messageText combines normalized text with quoted background for the model.
+func messageText(msg wecom.Message) string {
+	text := msg.Text
+	quote := msg.QuotedText
+	if quote != "" {
+		if text != "" {
+			text += "\n\n"
+		}
+		text += "[引用消息，仅作背景]\n" + quote
+	}
+	return text
 }
 
 // sessionFor 返回 chatID 对应的会话，不存在或已退出则创建。

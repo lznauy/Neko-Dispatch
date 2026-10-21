@@ -7,6 +7,7 @@ services:
       # 企业微信机器人凭证（也可用 .env 文件注入）
       WECOM_BOT_ID: ${WECOM_BOT_ID}
       WECOM_BOT_SECRET: ${WECOM_BOT_SECRET}
+      WECOM_BOT_NAMES: ${WECOM_BOT_NAMES:-}
       # 每群独立工作区的父目录
       WECOM_WORKDIR: /app/workspace
       # 面板在容器内监听，由下方端口映射限制为宿主机本地访问

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -55,7 +56,13 @@ type wsFrame struct {
 	ErrorMsg string          `json:"errmsg,omitempty"`
 }
 
-// Message 是一条来自企业微信的回调消息（文本/语音）或事件。
+// Image 是一张回调图片，URL 与解密密钥必须逐张对应。
+type Image struct {
+	URL    string `json:"url"`
+	AESKey string `json:"aeskey"`
+}
+
+// Message 是一条来自企业微信的回调消息或事件。
 type Message struct {
 	// ID 是 msgid，用作去重键。
 	ID string
@@ -71,7 +78,11 @@ type Message struct {
 	MsgType string
 	// Text 是文本内容（语音消息为转写内容）。
 	Text string
-	// ImageURL 是图片消息的临时下载链接（短时效，收到后应立即下载）。
+	// QuotedText 是引用背景，不能参与当前消息的命令解析。
+	QuotedText string
+	// Images 按当前消息、引用消息的顺序保存所有图片。
+	Images []Image
+	// ImageURL 兼容单图调用方，镜像 Images 第一张图的临时下载链接。
 	ImageURL string
 	// ImageAESKey 是该图片专属的 Base64 编码 AES-256 密钥。CDN 上的
 	// 文件是 AES-256-CBC 加密的（IV 取解码后密钥前 16 字节，PKCS#7
@@ -81,6 +92,17 @@ type Message struct {
 	EventType string
 	// Raw 保留事件原始 body，供上层解析扩展字段。
 	Raw json.RawMessage
+}
+
+// ImageAttachments normalizes legacy single-image messages and parsed lists.
+func (m Message) ImageAttachments() []Image {
+	if len(m.Images) > 0 {
+		return m.Images
+	}
+	if m.MsgType == "image" || m.ImageURL != "" {
+		return []Image{{URL: m.ImageURL, AESKey: m.ImageAESKey}}
+	}
+	return nil
 }
 
 // ChatTarget 返回消息归属会话的键：群聊为 ChatID，私聊为发送者 UserID。
@@ -191,6 +213,51 @@ func (c *Client) Serve(ctx context.Context, onReady func(), onMessage func(ctx c
 	}
 }
 
+// callbackContent is also used for quote; quotations are intentionally only
+// one level deep and never promoted to the current message's instructions.
+type callbackContent struct {
+	MessageType string `json:"msgtype"`
+	Text        struct {
+		Content string `json:"content"`
+	} `json:"text"`
+	Voice struct {
+		Content string `json:"content"`
+	} `json:"voice"`
+	Image Image `json:"image"`
+	Mixed struct {
+		Items []struct {
+			MessageType string `json:"msgtype"`
+			Text        struct {
+				Content string `json:"content"`
+			} `json:"text"`
+			Image Image `json:"image"`
+		} `json:"msg_item"`
+	} `json:"mixed"`
+}
+
+func (c callbackContent) content() (string, []Image) {
+	switch c.MessageType {
+	case "image":
+		return c.Text.Content, []Image{c.Image}
+	case "voice":
+		return c.Voice.Content, nil
+	case "mixed":
+		var texts []string
+		var images []Image
+		for _, item := range c.Mixed.Items {
+			switch item.MessageType {
+			case "text":
+				texts = append(texts, item.Text.Content)
+			case "image":
+				images = append(images, item.Image)
+			}
+		}
+		return strings.Join(texts, "\n"), images
+	default:
+		return c.Text.Content, nil
+	}
+}
+
 func parseCallback(body json.RawMessage) (Message, bool) {
 	var raw struct {
 		MessageID string `json:"msgid"`
@@ -200,39 +267,24 @@ func parseCallback(body json.RawMessage) (Message, bool) {
 		From      struct {
 			UserID string `json:"userid"`
 		} `json:"from"`
-		MessageType string `json:"msgtype"`
-		Text        struct {
-			Content string `json:"content"`
-		} `json:"text,omitempty"`
-		Voice struct {
-			Content string `json:"content"`
-		} `json:"voice,omitempty"`
-	Image struct {
-		URL string `json:"url"`
-		// AESKey 是 Base64 编码的图片专用密钥：CDN 上的文件是
-		// AES-256-CBC 加密的，下载后须用该密钥解密才能打开。
-		AESKey string `json:"aeskey"`
-	} `json:"image,omitempty"`
+		callbackContent
+		Quote callbackContent `json:"quote"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return Message{}, false
 	}
+	text, images := raw.callbackContent.content()
+	quotedText, quotedImages := raw.Quote.content()
+	images = append(images, quotedImages...)
 	msg := Message{
-		ID:         raw.MessageID,
-		BotID:      raw.BotID,
-		ChatID:     raw.ChatID,
-		ChatType:   raw.ChatType,
-		FromUserID: raw.From.UserID,
-		MsgType:    raw.MessageType,
-		Text:       raw.Text.Content,
-		Raw:        body,
+		ID: raw.MessageID, BotID: raw.BotID,
+		ChatID: raw.ChatID, ChatType: raw.ChatType, FromUserID: raw.From.UserID,
+		MsgType: raw.MessageType, Text: text, QuotedText: quotedText,
+		Images: images, Raw: body,
 	}
-	if raw.MessageType == "voice" {
-		msg.Text = raw.Voice.Content
-	}
-	if raw.MessageType == "image" {
-		msg.ImageURL = raw.Image.URL
-		msg.ImageAESKey = raw.Image.AESKey
+	if len(images) > 0 {
+		msg.ImageURL = images[0].URL
+		msg.ImageAESKey = images[0].AESKey
 	}
 	return msg, true
 }

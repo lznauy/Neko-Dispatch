@@ -23,6 +23,7 @@ import (
 
 type config struct {
 	botID       string
+	botNames    string
 	secret      string
 	bin         string
 	workDirBase string
@@ -37,6 +38,7 @@ type config struct {
 func loadConfig() (config, error) {
 	var cfg config
 	flag.StringVar(&cfg.botID, "bot-id", os.Getenv("WECOM_BOT_ID"), "企业微信机器人 BotID（或 WECOM_BOT_ID）")
+	flag.StringVar(&cfg.botNames, "bot-names", os.Getenv("WECOM_BOT_NAMES"), "机器人显示名称及别名，逗号分隔（用于精确剥离群聊提及）")
 	flag.StringVar(&cfg.secret, "secret", os.Getenv("WECOM_BOT_SECRET"), "企业微信机器人 Secret（或 WECOM_BOT_SECRET）")
 	flag.StringVar(&cfg.bin, "bin", envOr("NEKOCODE_BIN", "nekocode-tui"), "nekocode CLI 可执行文件")
 	flag.StringVar(&cfg.workDirBase, "workdir", os.Getenv("WECOM_WORKDIR"), "每群独立工作目录的父目录；不设置则用进程当前目录")
@@ -167,6 +169,7 @@ func main() {
 		Session: session.Options{
 			Bin: cfg.bin,
 		},
+		BotNames:      strings.FieldsFunc(cfg.botNames, func(r rune) bool { return r == ',' || r == '，' }),
 		WorkDirBase:   cfg.workDirBase,
 		SharedWorkDir: cfg.sharedDir,
 		DataDir:       dataDir(),
