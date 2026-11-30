@@ -370,7 +370,6 @@ tr.clickable:hover{background:rgba(122,139,160,.06)}
 .chat-turn .user .turnmsg-v{color:var(--fg-strong)}
 .chat-turn .chat-role{display:block;margin-bottom:3px;font-size:12px;color:var(--muted)}
 .chat-turn .error :is(.chat-role,.chat-mark){color:var(--red)}
-.chat-turn .turnmsg-v,.chat-turn .md-p,.chat-turn .md-list,.chat-turn .md-quote{max-width:58em}
 .chat-turn .assistant .turnmsg-v{line-height:1.7}
 .chat-turn .md-code,.chat-turn .md-table{max-width:100%}
 .chat-turn .md-table{display:block;overflow-x:auto}
