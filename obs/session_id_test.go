@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 // A persisted turn must carry the conversation it belongs to, otherwise rows

@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-	"wecom-bot/session"
+	"nekodispatch/session"
 
-	"wecom-bot/wecom"
+	"nekodispatch/wecom"
 )
 
 var testMentionNames = []string{"Bot", "机器人", "同事", "Neko.Bot", "🤖机器人", "Neko（测试）", "Neko Bot"}
@@ -159,7 +159,11 @@ func TestMentionsAreFilteredBeforePlainHeadlessDelivery(t *testing.T) {
 	defer r.Close()
 	msg := wecom.Message{ID: "mention-test", ChatType: "group", ChatID: "chat", Text: "分析 `@literal`，联系 dev@example.com @机器人", QuotedText: "@同事 引用说明 @机器人"}
 	r.Dispatch(context.Background(), nil, "request", msg)
-	capture := filepath.Join(r.dirFor("chat"), "received.ndjson")
+	workspace, err := r.messageDir(t.Context(), "chat", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	capture := filepath.Join(workspace, "received.ndjson")
 	var raw []byte
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {

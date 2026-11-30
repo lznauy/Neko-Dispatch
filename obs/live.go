@@ -4,7 +4,7 @@ import (
 	"sort"
 	"sync"
 
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 // Live is the in-memory registry of session statistics. The router registers
@@ -13,6 +13,7 @@ import (
 type Live struct {
 	mu       sync.RWMutex
 	sessions map[string]*session.Stats
+	changed  chan struct{}
 }
 
 // NewLive creates an empty registry.
@@ -27,6 +28,7 @@ func (l *Live) Register(chatID string, stats *session.Stats) {
 	}
 	l.mu.Lock()
 	l.sessions[chatID] = stats
+	l.notifyChangedLocked()
 	l.mu.Unlock()
 }
 
@@ -36,7 +38,10 @@ func (l *Live) Forget(chatID string) {
 		return
 	}
 	l.mu.Lock()
-	delete(l.sessions, chatID)
+	if _, exists := l.sessions[chatID]; exists {
+		delete(l.sessions, chatID)
+		l.notifyChangedLocked()
+	}
 	l.mu.Unlock()
 }
 
@@ -50,8 +55,29 @@ func (l *Live) ForgetSession(chatID string, stats *session.Stats) {
 	l.mu.Lock()
 	if current, ok := l.sessions[chatID]; ok && current == stats {
 		delete(l.sessions, chatID)
+		l.notifyChangedLocked()
 	}
 	l.mu.Unlock()
+}
+
+// watchSession lets an open detail view follow a worker created after connection.
+func (l *Live) watchSession(chatID string) (*session.Stats, <-chan struct{}) {
+	if l == nil {
+		return nil, nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.changed == nil {
+		l.changed = make(chan struct{})
+	}
+	return l.sessions[chatID], l.changed
+}
+
+func (l *Live) notifyChangedLocked() {
+	if l.changed != nil {
+		close(l.changed)
+		l.changed = nil
+	}
 }
 
 // Stats returns the registered stats, if any.

@@ -5,7 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 func TestServerWithoutStoreKeepsLiveEndpoints(t *testing.T) {

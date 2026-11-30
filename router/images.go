@@ -2,6 +2,7 @@ package router
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
-	"wecom-bot/wecom"
+	"nekodispatch/wecom"
 )
 
 // saveImages downloads attachments in order and returns workspace-relative
@@ -34,11 +35,23 @@ func (r *Router) saveImages(ctx context.Context, chatID, messageID string, image
 
 // saveImage 下载 CDN 图片到会话工作区 images/ 下，返回相对工作区的路径。
 func (r *Router) saveImage(ctx context.Context, chatID, imageID string, image wecom.Image) (string, error) {
-	base := r.dirFor(chatID)
-	dir := filepath.Join(base, "images")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	base, err := r.messageDir(ctx, chatID, "")
+	if err != nil {
 		return "", err
 	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if err := root.MkdirAll("images", 0755); err != nil {
+		return "", err
+	}
+	dir, err := root.OpenRoot("images")
+	if err != nil {
+		return "", err
+	}
+	defer dir.Close()
 	name := strings.Map(func(r rune) rune {
 		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' {
 			return r
@@ -49,13 +62,15 @@ func (r *Router) saveImage(ctx context.Context, chatID, imageID string, image we
 		name = fmt.Sprintf("img-%d", time.Now().UnixNano())
 	}
 	rel := filepath.Join("images", name+".jpg")
-	full := filepath.Join(base, rel)
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, image.URL, nil)
+	// Bound the complete download, including a response body that stops arriving.
+	download, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(download, http.MethodGet, image.URL, nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; wecom-bot/1.0)")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; nekodispatch/1.0)")
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return "", err
@@ -64,13 +79,14 @@ func (r *Router) saveImage(ctx context.Context, chatID, imageID string, image we
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return "", fmt.Errorf("image download: HTTP %d", resp.StatusCode)
 	}
-	// Read one byte past the cap so oversized images are detected instead of
-	// being silently truncated into a corrupt file.
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20+1))
+	// NekoCode limits the plaintext. WeCom adds up to 32 bytes of padding.
+	const maxImageBytes = 20 << 20
+	const maxEncryptedBytes = maxImageBytes + 32
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxEncryptedBytes+1))
 	if err != nil {
 		return "", err
 	}
-	if len(data) > 20<<20 {
+	if len(data) > maxEncryptedBytes {
 		return "", errors.New("image exceeds 20 MiB limit")
 	}
 	if len(data) == 0 {
@@ -81,7 +97,25 @@ func (r *Router) saveImage(ctx context.Context, chatID, imageID string, image we
 	if err != nil {
 		return "", fmt.Errorf("decrypt image: %w", err)
 	}
-	if err := os.WriteFile(full, plain, 0o644); err != nil {
+	if len(plain) > maxImageBytes {
+		return "", errors.New("image exceeds 20 MiB limit")
+	}
+	// Publish a completed regular file without opening a previous destination.
+	tmpName := ".download-" + rand.Text()
+	tmp, err := dir.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return "", err
+	}
+	defer dir.Remove(tmpName)
+	_, err = tmp.Write(plain)
+	closeErr := tmp.Close()
+	if err != nil {
+		return "", err
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if err := dir.Rename(tmpName, filepath.Base(rel)); err != nil {
 		return "", err
 	}
 	log.Printf("[router] image saved for %s: %s (%d bytes, decrypted)", chatID, rel, len(plain))

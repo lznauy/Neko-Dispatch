@@ -4,8 +4,10 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	"embed"
 	"encoding/hex"
-	"fmt"
+	"html/template"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -30,16 +32,60 @@ func (s *Server) validCookie(r *http.Request) bool {
 	return ok && err == nil && ts > time.Now().Unix() && hmac.Equal([]byte(signature), []byte(s.cookieSignature(expiry)))
 }
 
-func (s *Server) auth(next http.Handler) http.Handler {
-	if s.token == "" {
-		return next
+//go:embed login.html
+var loginFS embed.FS
+
+var loginPage = template.Must(template.ParseFS(loginFS, "login.html"))
+
+// IsLoopbackListener reports whether local-only dashboard administration may be enabled.
+func IsLoopbackListener(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	return err == nil && loopbackHost(host)
+}
+
+func loopbackHost(host string) bool {
+	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+}
+
+func localDashboardRequest(r *http.Request) bool {
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil || !net.ParseIP(peer).IsLoopback() {
+		return false
 	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	return loopbackHost(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"))
+}
+
+func (s *Server) managementAccess() bool { return s.token != "" || s.localOnly }
+
+func (s *Server) auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.token == "" {
+			if s.localOnly && !localDashboardRequest(r) {
+				http.Error(w, "local dashboard only", http.StatusForbidden)
+				return
+			}
+			if r.URL.Path == "/login" {
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, "/", http.StatusSeeOther)
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
 		if r.URL.Path == "/login" {
+			if r.Method == http.MethodGet && s.validCookie(r) {
+				w.Header().Set("Cache-Control", "no-store")
+				http.Redirect(w, r, "/", http.StatusSeeOther)
+				return
+			}
 			s.login(w, r)
 			return
 		}
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || (r.Method == http.MethodGet && r.URL.Path == "/style.css" && s.assets != nil) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -57,14 +103,14 @@ func (s *Server) auth(next http.Handler) http.Handler {
 			http.Redirect(w, r, "/login", http.StatusSeeOther)
 			return
 		}
-		w.Header().Set("WWW-Authenticate", `Bearer realm="wecom-bot"`)
+		w.Header().Set("WWW-Authenticate", `Bearer realm="nekodispatch"`)
 		writeError(w, http.StatusUnauthorized, "unauthorized")
 	})
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; form-action 'self'; frame-ancestors 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	if r.Method == http.MethodPost {
 		// Reject cross-origin form submissions; the login page never needs them.
 		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host && origin != "https://"+r.Host {
@@ -73,7 +119,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		if r.ParseForm() != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(s.token)) != 1 {
-			http.Error(w, "token 无效", http.StatusUnauthorized)
+			renderLogin(w, http.StatusUnauthorized)
 			return
 		}
 		expiry := strconv.FormatInt(time.Now().Add(12*time.Hour).Unix(), 10)
@@ -85,6 +131,11 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
+	renderLogin(w, http.StatusOK)
+}
+
+func renderLogin(w http.ResponseWriter, status int) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>观测面板登录</title><h1>观测面板</h1><form method="post" action="/login"><label>访问 Token <input type="password" name="token" autocomplete="current-password" required autofocus></label><button type="submit">登录</button></form></html>`)
+	w.WriteHeader(status)
+	_ = loginPage.Execute(w, status == http.StatusUnauthorized)
 }

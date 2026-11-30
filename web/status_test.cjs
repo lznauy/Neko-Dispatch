@@ -2,16 +2,39 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {dashboard} = require('./test_dom.cjs');
 
-test('upstream health cannot overwrite the live stream status', async () => {
-  const d=dashboard(()=>({wecomConnected:false,wecomError:'disconnected'}));
-  const nodes={'#upstream':{},'#upstream-text':{},'#conn':{},'#conn-text':{},'#updated':{textContent:'waiting'}};
-  d.context.nodes=nodes;
-  d.run('document.querySelector = selector => nodes[selector]; setConn(true,"实时正常")');
-  await d.run('refreshHealth()');
-  assert.equal(nodes['#conn-text'].textContent,'实时正常');
-  assert.equal(nodes['#upstream-text'].textContent,'企微未连接');
-  assert.equal(nodes['#upstream'].className,'conn bad');
-  assert.equal(nodes['#updated'].textContent,'waiting','health polling is not a statistics refresh');
+test('deleted snapshots retain historical cards only for chats with turns', async () => {
+  const d = dashboard(() => ({sessions: [
+    {chatId:'with-history', snapshotState:'missing', turns:2},
+    {chatId:'empty-deleted', snapshotState:'missing', turns:0},
+    {chatId:'reaped', snapshotState:'present', turns:1},
+    {chatId:'mount-offline', snapshotState:'unavailable', turns:0},
+  ]}), '#/sessions');
+  await d.run('renderSessions()');
+  const cards = d.app.querySelector('#sessions-history').innerHTML;
+  assert.ok(cards.includes('with-history') && cards.includes('快照缺失'));
+  assert.ok(!cards.includes('empty-deleted'));
+  assert.ok(cards.includes('reaped') && cards.includes('快照已保存'));
+  assert.ok(cards.includes('mount-offline') && cards.includes('快照无法检查'));
+});
+
+test('closed process disappears from an open detail view on the next snapshot', () => {
+  const d = dashboard(() => ({}), '#/session/chat');
+  d.run('state.detail = {chatId:"chat",sessionId:"sid",live:{chatId:"chat",state:"idle",pid:987},turnsList:[]}; state.liveAt = Date.now(); paintDetail(true)');
+  assert.ok(d.app.innerHTML.includes('已退出'));
+  assert.ok(!d.app.innerHTML.includes('987'));
+  assert.ok(d.run('detailChanged({...state.detail, live:null, snapshotState:"missing"})'));
+});
+
+test('top bar reports the dashboard stream connection', () => {
+  const d = dashboard(() => ({}));
+  const nodes = {'#conn':{}, '#conn-text':{}};
+  d.context.nodes = nodes;
+  d.run('document.querySelector = selector => nodes[selector]; setConn(false, "实时重连中")');
+  assert.equal(nodes['#conn-text'].textContent, '实时重连中');
+  assert.equal(nodes['#conn'].className, 'conn bad');
+  d.run('setConn(true, "实时已连接")');
+  assert.equal(nodes['#conn-text'].textContent, '实时已连接');
+  assert.equal(nodes['#conn'].className, 'conn ok');
 });
 
 test('cached repaints and failed requests do not advance data freshness', async () => {

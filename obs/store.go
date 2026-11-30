@@ -1,4 +1,4 @@
-// Package obs implements wecom-bot's local observability surface: turn/event
+// Package obs implements nekodispatch's local observability surface: turn/event
 // persistence, live session state, and the read-only dashboard HTTP API.
 package obs
 
@@ -15,8 +15,15 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
+
+const maxEvents = 500
+
+// Use the same order as the event feed. The ID breaks ties within a millisecond.
+const trimEvents = `DELETE FROM events WHERE (at, id) <= (
+	SELECT at, id FROM events ORDER BY at DESC, id DESC LIMIT 1 OFFSET ?
+)`
 
 const schema = `
 CREATE TABLE IF NOT EXISTS sessions (
@@ -64,6 +71,9 @@ CREATE TABLE IF NOT EXISTS events (
 	detail  TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS events_by_time ON events(at DESC);
+CREATE TABLE IF NOT EXISTS turn_files (
+ turn_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, finished_at INTEGER NOT NULL, manifest TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS meta (
 	key   TEXT PRIMARY KEY,
 	value TEXT NOT NULL
@@ -128,6 +138,10 @@ func OpenStore(ctx context.Context, dir string, live *Live) (*Store, error) {
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("obs schema: %w", err)
+	}
+	if _, err := db.ExecContext(ctx, trimEvents, maxEvents); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("trim events: %w", err)
 	}
 	s := &Store{db: db, writes: make(chan writeOp, 512), done: make(chan struct{}), Live: live}
 	go s.loop(ctx)
@@ -225,9 +239,7 @@ func (s *Store) apply(op writeOp) error {
 	case op.turn != nil:
 		return s.insertTurn(op.chat, *op.turn)
 	case op.event != nil:
-		_, err := s.db.Exec(`INSERT INTO events(at, kind, chat_id, detail) VALUES (?,?,?,?)`,
-			op.event.At.UnixMilli(), op.event.Kind, op.event.ChatID, op.event.Detail)
-		return err
+		return s.insertEvent(*op.event)
 	case op.metaKey != "":
 		_, err := s.db.Exec(`INSERT INTO meta(key, value) VALUES (?,?)
 			ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
@@ -244,6 +256,22 @@ func (s *Store) apply(op writeOp) error {
 		return err
 	}
 	return nil
+}
+
+func (s *Store) insertEvent(e EventRecord) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO events(at, kind, chat_id, detail) VALUES (?,?,?,?)`,
+		e.At.UnixMilli(), e.Kind, e.ChatID, e.Detail); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(trimEvents, maxEvents); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) insertTurn(chatID string, rec session.TurnRecord) error {
@@ -273,6 +301,9 @@ func (s *Store) insertTurnContext(ctx context.Context, chatID string, rec sessio
 			return fmt.Errorf("turn %q already belongs to chat %q", turnID, prev.ChatID)
 		}
 		rec = preserveTurnDetails(rec, prev)
+	}
+	if err := saveTurnFiles(ctx, tx, chatID, rec); err != nil {
+		return err
 	}
 	usage := rec.Usage
 	acts := []byte("[]")
@@ -347,6 +378,7 @@ func (s *Store) Prune(keepDays int) {
 		sql  string
 	}{
 		{"turns", `DELETE FROM turns WHERE finished_at < ?`},
+		{"attachments", `DELETE FROM turn_files WHERE finished_at < ?`},
 		{"events", `DELETE FROM events WHERE at < ?`},
 	} {
 		if _, err := s.db.Exec(q.sql, cutoff); err != nil {

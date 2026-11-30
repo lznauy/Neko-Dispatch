@@ -1,11 +1,13 @@
 package router
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"wecom-bot/wecom"
+	"nekodispatch/wecom"
 )
 
 func TestSaveImageDownloadsIntoWorkspace(t *testing.T) {
@@ -41,6 +43,24 @@ func TestSaveImageDownloadsIntoWorkspace(t *testing.T) {
 	}
 	if string(data) != string(plain) {
 		t.Fatalf("stored file not decrypted to original: %d bytes", len(data))
+	}
+
+	// Re-delivery publishes a complete replacement. A reader of the original
+	// file keeps its original contents even if the CDN response changes.
+	old, err := os.Open(filepath.Join(base, "chat-1", rel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	secondPayload := encryptForTest(t, []byte("second"), key)
+	retry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(secondPayload) }))
+	defer retry.Close()
+	if _, err := r.saveImage(t.Context(), "chat-1", "m-1", wecom.Image{URL: retry.URL, AESKey: key}); err != nil {
+		t.Fatal(err)
+	}
+	original, err := io.ReadAll(old)
+	if err != nil || !bytes.Equal(original, plain) {
+		t.Fatalf("previous image was overwritten: %v", err)
 	}
 
 	// A message without ID falls back to a unique timestamped name.
@@ -114,7 +134,7 @@ func TestSaveImageSanitizesMessageID(t *testing.T) {
 }
 
 func TestSaveImageRejectsOversized(t *testing.T) {
-	oversize := make([]byte, 20<<20+2)
+	oversize := make([]byte, (20<<20)+33)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(oversize)
 	}))
@@ -129,6 +149,22 @@ func TestSaveImageRejectsOversized(t *testing.T) {
 	if _, statErr := os.Stat(filepath.Join(r.opts.WorkDirBase, "chat-1", "images")); statErr == nil {
 		if entries, _ := os.ReadDir(filepath.Join(r.opts.WorkDirBase, "chat-1", "images")); len(entries) != 0 {
 			t.Fatalf("truncated files left behind: %d", len(entries))
+		}
+	}
+}
+
+func TestSaveImageUsesDecryptedSizeLimit(t *testing.T) {
+	key := mustTestKey(t)
+	for _, size := range []int{20 << 20, (20 << 20) + 1} {
+		payload := encryptForTest(t, make([]byte, size), key)
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = w.Write(payload)
+		}))
+		r := &Router{opts: Options{WorkDirBase: t.TempDir()}}
+		_, err := r.saveImage(t.Context(), "chat", "boundary", wecom.Image{URL: server.URL, AESKey: key})
+		server.Close()
+		if (err == nil) != (size == 20<<20) {
+			t.Fatalf("size %d: %v", size, err)
 		}
 	}
 }

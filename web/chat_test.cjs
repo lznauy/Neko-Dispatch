@@ -1,0 +1,198 @@
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {dashboard} = require('./test_dom.cjs');
+
+test('card chat survives SSE repaints and routes a late response to its own chat', async () => {
+  let finish;
+  const requests = [];
+  const d = dashboard((path, options) => {
+    requests.push([path, options.method, JSON.parse(options.body).text]);
+    return new Promise(resolve => { finish = resolve; });
+  }, '#/session/one');
+  const show = chat => {
+    d.context.selected = chat;
+    d.run('state.detail = {chatId:selected,chatEnabled:true,turnsList:[]}; paintDetail(true)');
+  };
+  show('one');
+  const input = d.app.querySelector('#chat-input');
+  input.value = '第一条';
+  input.oninput();
+  show('one');
+  assert.equal(d.app.querySelector('#chat-input'), input);
+  assert.equal(input.value, '第一条');
+  const submit = d.app.querySelector('#chat-form').onsubmit;
+  const sending = submit({preventDefault() {}});
+  await submit({preventDefault() {}});
+  assert.equal(d.app.querySelector('#chat-send').disabled, true);
+  show('two');
+  await Promise.resolve();
+  finish({reply:'第一条的答案'});
+  await sending;
+  assert.match(d.app.querySelector('#chat-log').innerHTML, /暂无对话记录/);
+  show('one');
+  assert.match(d.app.querySelector('#chat-log').innerHTML, /第一条的答案/);
+  assert.deepEqual(requests, [['/api/sessions/one/messages', 'POST', '第一条']]);
+});
+
+test('manual conversations on the same card retain separate drafts and group cards offer no context switch', () => {
+  const d = dashboard(() => ({}));
+  const select = (key, source) => {
+    d.context.key = key;
+    d.context.source = source;
+    d.run('state.detail = {chatId:key,card:{id:"fixed",key:"root",title:"A",source},cardManagement:true,chatEnabled:true,conversations:[{key:"root",title:"原对话"},{key:"child",title:"新对话"}]}; paintDetail(false)');
+  };
+  select('root', 'dashboard');
+  const input = d.app.querySelector('#chat-input');
+  input.value = '未发送'; input.oninput();
+  select('child', 'dashboard');
+  assert.equal(d.app.querySelector('#chat-input').value, '');
+  assert.ok(d.app.querySelector('#new-conversation'));
+  select('root', 'dashboard');
+  assert.equal(d.app.querySelector('#chat-input').value, '未发送');
+  select('group', 'wecom');
+  assert.equal(d.app.querySelector('#new-conversation'), null);
+  assert.ok(d.app.querySelector('#delete-card'));
+});
+
+test('ticket events show independent execution and notification states, with retry for writable active sources', () => {
+  const d = dashboard(() => ({}));
+  const detail = {cardManagement:true,externalEnabled:true,executions:[{id:'abc',event_id:'<opened>',status:'completed',delivery:'failed',turn_id:'run'}]};
+  d.context.detail = detail;
+  const panel = () => d.run('executionPanel(detail)');
+  assert.match(panel(), /已完成 · 投递失败/);
+  assert.match(panel(), /data-redeliver="abc"/);
+  assert.match(panel(), /&lt;opened&gt;/);
+  assert.match(panel(), /#\/turn\/run/);
+  detail.externalEnabled = false;
+  assert.doesNotMatch(panel(), /data-redeliver/);
+  detail.externalEnabled = true;
+  detail.cardManagement = false;
+  assert.doesNotMatch(panel(), /data-redeliver/);
+});
+
+test('create and delete remain visible in read-only mode and become actionable for writers', async () => {
+  for (const writable of [false, true]) {
+    const access = {cardManagement:writable, cardWriteHint:writable ? '' : '当前为只读模式'};
+    const d = dashboard(() => ({sessions:[], ...access}), '#/sessions');
+    await d.run('renderSessions()');
+    const header = d.app.querySelector('#sessions-heading');
+    assert.ok(header.querySelector('#new-card'));
+    assert.equal(typeof header.querySelector('#new-card').onclick === 'function', writable);
+    assert.equal(/id="new-card" disabled/.test(header.innerHTML), !writable);
+    assert.equal(header.innerHTML.includes('当前为只读模式'), !writable);
+
+    d.context.detail = {chatId:'one', card:{id:'one', title:'排查', source:'dashboard'}, ...access};
+    d.run('state.detail = detail; paintDetail(false)');
+    assert.ok(d.app.querySelector('#delete-card'));
+    assert.equal(typeof d.app.querySelector('#delete-card').onclick === 'function', writable);
+    assert.equal(/id="delete-card" disabled/.test(d.app.innerHTML), !writable);
+    assert.equal(d.app.innerHTML.includes('当前为只读模式'), !writable);
+  }
+});
+
+test('submitting another turn appends it and reconciles recorded replies by ID', async () => {
+  let n = 1;
+  const d = dashboard((path, options) => {
+    if (options.method === 'POST') return {reply:'答：' + JSON.parse(options.body).text, turnId:'sid/run' + (++n)};
+    const id = path.includes('through=sid%2Frun3') ? 3 : 1;
+    const turns = id === 1 ? [{id:'sid/run1',finishedAt:100,userInput:'首次提问',assistantReply:'首次回复'}]
+      : [{id:'sid/run3',finishedAt:300,userInput:'新问题',assistantReply:'答：新问题'},
+         {id:'sid/run2',finishedAt:200,userInput:'旧问题',assistantReply:'答：旧问题'}];
+    return {turns, next:''};
+  });
+  d.run('state.detail = {chatId:"one",chatEnabled:true,turnsList:[{id:"sid/run1"}],turnTotal:1}; paintDetail(false)');
+  await new Promise(resolve => setImmediate(resolve));
+  const input = d.app.querySelector('#chat-input');
+  const send = d.app.querySelector('#chat-form').onsubmit;
+  input.value = '旧问题';
+  await send({preventDefault() {}});
+  input.value = '新问题';
+  const next = send({preventDefault() {}});
+  const log = d.app.querySelector('#chat-log');
+  assert.match(log.innerHTML, /首次回复[\s\S]*答：旧问题/);
+  assert.match(log.innerHTML, /新问题/);
+  await next;
+  assert.match(log.innerHTML, /答：新问题/);
+  const panels = d.app.querySelector('#detail-panels').innerHTML;
+  assert.match(panels, /#\/turn\/sid%2Frun1/);
+  d.run('state.detail = {chatId:"one",chatEnabled:true,turnsList:[{id:"sid/run3"}],turnTotal:3}; paintDetail(true)');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(log.innerHTML.match(/答：新问题/g).length, 1);
+  assert.match(log.innerHTML, /首次回复[\s\S]*答：旧问题[\s\S]*答：新问题/);
+});
+
+test('an active turn shows only its own activities, including before its first tool', () => {
+  const d = dashboard(() => ({}));
+  d.context.live = {state:'running',current:{phase:'thinking'},last:{activities:[{kind:'tool',name:'old'}]}};
+  const feed = () => d.run('feedHTML(live, [{activities:[{name:"stale",kind:"tool"}]}])');
+  assert.doesNotMatch(feed(), /stale|old/);
+  d.context.live.current.activities = [{kind:'tool',name:'read',inProgress:true,durationMs:0}];
+  assert.match(feed(), /read/);
+  assert.match(feed(), /执行中/);
+  d.context.live.current.activities[0].inProgress = false;
+  assert.match(feed(), /0ms/);
+  assert.doesNotMatch(feed(), /执行中/);
+});
+
+test('read-only chat automatically loads the whole conversation and keeps attachment links', async () => {
+  const requests = [];
+  const d = dashboard(path => {
+    requests.push(path);
+    if (path.includes('before=')) return {turns:[{id:'sid/old',finishedAt:1,userInput:'最早的问题',attachments:['报告.pdf']}]};
+    return {turns:[{id:'sid/latest',finishedAt:3,assistantReply:'最近的回答'},
+      {id:'sid/missing',finishedAt:2}],next:'sid/missing'};
+  });
+  d.run('state.detail = {chatId:"one",turnTotal:3,turnsList:[{id:"sid/latest"}]}; paintDetail(false); paintDetail(true)');
+  await new Promise(resolve => setImmediate(resolve));
+  d.run('paintDetail(true)');
+  const log = d.app.querySelector('#chat-log').innerHTML;
+  assert.match(log, /最早的问题[\s\S]*sid%2Fold\/attachments\/0[\s\S]*本轮没有录制对话内容[\s\S]*最近的回答/);
+  assert.match(log, /查看第 1 轮详情[\s\S]*查看第 2 轮详情[\s\S]*查看第 3 轮详情/);
+  assert.deepEqual(requests, ['/api/sessions/one/messages?through=sid%2Flatest','/api/sessions/one/messages?before=sid%2Fmissing']);
+  assert.equal(d.app.querySelector('#chat-form'), null);
+});
+
+test('round metadata uses local start time with a finish-time fallback and handles unrecorded requests', () => {
+  const d = dashboard(() => ({}));
+  d.context.turn = {id:'s/r',number:3,startedAt:1000,finishedAt:2000,userInput:'question',assistantReply:'answer'};
+  const render = () => d.run('chatTurnHTML(turn, false)');
+  assert.match(render(), /href="#\/turn\/s%2Fr" aria-label="查看第 3 轮详情"/);
+  assert.match(render(), /datetime="1970-01-01T00:00:01.000Z" title="开始时间 /);
+  delete d.context.turn.startedAt;
+  assert.match(render(), /datetime="1970-01-01T00:00:02.000Z" title="结束时间 /);
+  d.context.turn = {userInput:'新请求'};
+  const preview = d.run('chatTurnHTML(turn, true)');
+  assert.match(preview, /用户[\s\S]*新请求[\s\S]*id="chat-preview-text"[\s\S]*等待回复/);
+  assert.doesNotMatch(preview, /<time|href="#\/turn/);
+});
+
+test('streamed replies preserve split UTF-8, ordered previews and authoritative completion', async () => {
+  const d = dashboard(() => ({}));
+  d.context.TextDecoder = TextDecoder;
+  const input = [
+    {type:'preview', edits:[{id:'m', text:'你好'}]},
+    {type:'preview', edits:[{id:'m', text:'', replace:true}]},
+    {type:'result', reply:'最终答案'},
+  ].map(JSON.stringify).join('\n');
+  const bytes = new TextEncoder().encode(input);
+  d.context.response = new Response(new ReadableStream({start(controller) {
+    for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+    controller.close();
+  }}), {headers:{'content-type':'application/x-ndjson'}});
+  const edits = [];
+  d.context.collect = batch => edits.push(...batch);
+  assert.equal((await d.run('readChatReply(response, collect)')).reply, '最终答案');
+  assert.deepEqual(edits.map(e => e.text), ['你好','']);
+  d.context.response = new Response('{"type":"preview","edits":[]}\n', {headers:{'content-type':'application/x-ndjson'}});
+  await assert.rejects(d.run('readChatReply(response, collect)'), /中断/);
+});
+
+test('polling updates a newly bound workspace while the detail page stays open', async () => {
+  const detail = {chatId:'task',card:{id:'stable',key:'task',source:'dashboard'},workspacePath:'/old',turnsList:[]};
+  const d = dashboard(() => ({...detail, workspacePath:'/projects/demo',
+    card:{...detail.card,workspace:{id:'project',name:'项目',path:'/projects/demo'}}}), '#/session/task');
+  d.context.initial = detail;
+  d.run('state.detailChat = "task"; state.detail = initial; paintDetail(false)');
+  await d.run('refreshDetail()');
+  assert.match(d.app.innerHTML, /#\/workspaces\/project/);
+});

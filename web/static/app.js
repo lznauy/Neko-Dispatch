@@ -1,8 +1,8 @@
-/* wecom-bot observability dashboard — vanilla JS, no build step. */
+/* nekodispatch observability dashboard — vanilla JS, no build step. */
 'use strict';
 
-const state = { live: {}, liveAt: 0, sessions: [], rangeHours: 3, route: '',
-  detail: null, detailChat: '', detailFetching: false, detailTimer: null };
+const state = { live: {}, liveAt: 0, sessions: [], route: '',
+  detail: null, detailChat: '', detailFetching: false, detailTimer: null, detailRequestedAt: 0 };
 
 /* ---------- helpers ---------- */
 const $ = (sel, root = document) => root.querySelector(sel);
@@ -34,7 +34,14 @@ const pct = (v) => (Number(v || 0) * 100).toFixed(1) + '%';
 async function api(path) {
   const res = await fetch(path, { headers: { Accept: 'application/json' } });
   if (res.status === 401) { location.assign('/login'); throw new Error('请重新登录'); }
-  if (!res.ok) throw new Error((await res.text()) || res.statusText);
+  if (!res.ok) {
+    const body=await res.text();
+    let message=body || res.statusText;
+    if(res.headers.get('Content-Type')?.includes('application/json')){
+      try { message=JSON.parse(body).error || message; } catch {}
+    }
+    throw Object.assign(new Error(message),{status:res.status});
+  }
   const data = await res.json();
   if (path !== '/healthz') $('#updated').textContent = '数据获取于 ' + new Date().toLocaleTimeString('zh-CN', {hour12:false});
   return data;
@@ -72,8 +79,42 @@ function liveSessions() {
   // Once SSE has spoken, an empty snapshot really means no live processes.
   return state.liveAt ? Object.values(state.live) : state.sessions.filter((row) => row.live).map((row) => row.live);
 }
+// Each rendered list owns its observer. Replacing the list on a data update
+// disconnects it, while resizing or rewrapping tags repacks the existing nodes.
+if (typeof customElements !== 'undefined' && typeof ResizeObserver !== 'undefined') {
+  customElements.define('task-grid', class extends HTMLElement {
+    connectedCallback() {
+      this.observer = new ResizeObserver(() => this.pack());
+      this.observer.observe(this);
+      for (const card of this.children) this.observer.observe(card);
+      this.pack();
+    }
+    disconnectedCallback() {
+      this.observer.disconnect();
+    }
+    pack() {
+      if (!this.clientWidth || !this.children.length) return;
+      const style = getComputedStyle(this);
+      const widths = style.gridTemplateColumns.split(' ').map(parseFloat);
+      const gap = parseFloat(style.columnGap);
+      const bottoms = Array(widths.length).fill(0);
+      const offsets = [0];
+      for (let i = 1; i < widths.length; i++) offsets.push(offsets[i-1] + widths[i-1] + gap);
+      const cards = Array.from(this.children);
+      const heights = cards.map(card => card.getBoundingClientRect().height);
+      cards.forEach((card, index) => {
+        const column = bottoms.indexOf(Math.min(...bottoms));
+        card.style.setProperty('--card-left', offsets[column] + 'px');
+        card.style.setProperty('--card-top', bottoms[column] + 'px');
+        bottoms[column] += heights[index] + gap;
+      });
+      this.style.minHeight = (Math.max(...bottoms) - gap) + 'px';
+      this.classList.add('packed');
+    }
+  });
+}
 function liveCards(sessions, limit = sessions.length) {
-  return sessions.length ? `<div class="cards">${sessions.slice().sort(sortSessions).slice(0, limit).map(sessionCard).join('')}</div>`
+  return sessions.length ? `<task-grid class="cards">${sessions.slice().sort(sortSessions).slice(0, limit).map(sessionCard).join('')}</task-grid>`
     : '<div class="panel empty">当前没有活跃子进程。</div>';
 }
 
@@ -85,12 +126,29 @@ function statePill(st) {
 const toneColor = { muted: 'var(--muted)', blue: 'var(--blue)', orange: 'var(--orange)', yellow: 'var(--gold)', violet: 'var(--violet)', free: 'transparent' };
 
 /* ---------- realtime ---------- */
+let dashboardStream;
+let streamChat;
 function connectStream() {
   // Static captures (?shot) skip the SSE stream: a never-ending connection
   // keeps headless browsers from ever reporting the page as idle.
   if (location.search.includes('shot')) return;
-  const es = new EventSource('/api/stream');
+  const [, tab, id] = (location.hash || '').split('/');
+  const chat = tab === 'session' && id ? decodeURIComponent(id) : '';
+  if (dashboardStream && streamChat === chat) return;
+  dashboardStream?.close();
+  streamChat = chat;
+  const es = new EventSource('/api/stream' + (chat ? '?chat=' + encodeURIComponent(chat) : ''));
+  dashboardStream = es;
+  es.addEventListener('activity', ev => {
+    if (dashboardStream !== es || state.detailChat !== chat) return;
+    const snapshot = JSON.parse(ev.data);
+    if (snapshot.chatId !== chat) return;
+    state.live[chat] = snapshot;
+    state.liveAt = Date.now();
+    if (state.detail) paintDetail(true);
+  });
   es.addEventListener('snapshot', (ev) => {
+    if (dashboardStream !== es) return;
     try {
       const data = JSON.parse(ev.data);
       state.live = {};
@@ -110,19 +168,6 @@ function setConn(ok, text) {
   $('#conn-text').textContent = text;
   el.title = text;
 }
-async function refreshHealth() {
-  const el = $('#upstream');
-  try {
-    const health = await api('/healthz');
-    el.className = 'conn ' + (health.wecomConnected ? 'ok' : 'bad');
-    $('#upstream-text').textContent = health.wecomConnected ? '企微已连接' : '企微未连接';
-    el.title = health.wecomError || (health.wecomConnected ? '企业微信连接正常' : '等待企业微信重新连接');
-  } catch (e) {
-    el.className = 'conn pending';
-    $('#upstream-text').textContent = '企微状态未知';
-    el.title = '无法获取服务状态';
-  }
-}
 setInterval(() => {
   if (!state.liveAt) return;
   const age = Date.now() - state.liveAt;
@@ -133,25 +178,46 @@ setInterval(() => {
 function route() {
   const hash = location.hash || '#/overview';
   const [, tab, id] = hash.split('/');
+  if (!['sessions','session','executions','execution'].includes(tab)) state.taskListReturn = null;
   state.route = hash;
-  document.querySelectorAll('.tabs a').forEach((a) => {
+  document.querySelectorAll('.topbar [data-tab]').forEach((a) => {
     // A turn page belongs to the turns tab; a session page to the sessions tab.
     a.classList.toggle('active', a.dataset.tab === tab
-      || (tab === 'session' && a.dataset.tab === 'sessions')
-      || (tab === 'turn' && a.dataset.tab === 'turns'));
+      || (['session','execution','executions'].includes(tab) && a.dataset.tab === 'sessions')
+      || ((tab === 'turn' || tab === 'failed-turns') && a.dataset.tab === 'turns'));
   });
+  if (state.detailChat && (tab !== 'session' || !id || decodeURIComponent(id) !== state.detailChat)) {
+    const reader = chatThreads.get($('#app').dataset.chat);
+    if (reader) {
+      reader.history = new Map();
+      reader.notice = '';
+      reader.detail = null;
+      reader.loading = null;
+      reader.synced = null;
+      reader.retryAt = 0;
+    }
+  }
   if (tab === 'session' && id) return renderDetail(decodeURIComponent(id));
   // Leaving the detail view stops its poller.
   stopDetailRefresh();
   state.detail = null;
   state.detailChat = '';
+  if (tab === 'executions' && id) return renderExecutionHistory(decodeURIComponent(id), hash.split('/')[3], hash.split('/')[4]);
+  if (tab === 'execution' && id && hash.split('/')[3]) return renderExecutionResult(decodeURIComponent(id), decodeURIComponent(hash.split('/')[3]),hash.split('/')[4],hash.split('/')[5]);
   if (tab === 'turn' && id) return renderTurn(decodeURIComponent(id));
   if (tab === 'sessions') return renderSessions();
+  if (tab === 'channels' || tab === 'schedules') { location.replace(tab==='channels' ? '#/sources/connections' : '#/sources'); return; }
+  if (tab === 'definitions') return renderDefinitions(id);
+  if (tab === 'sources') return renderSources();
+  if (tab === 'workspaces') return renderWorkspaces(id);
+  if (tab === 'failed-turns') return renderTurnHistory({from:id,to:hash.split('/')[3]}, Number(hash.split('/')[4]) || 1);
+  if (tab === 'turns' && id) return renderTurnHistory({chatId:decodeURIComponent(id)}, Number(hash.split('/')[3]) || 1);
   if (tab === 'turns') return renderTurns();
   if (tab === 'events') return renderEvents();
   return renderOverview();
 }
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => { connectStream(); route(); });
+window.addEventListener('resize', () => $('#chat-log')?.onscroll?.());
 
 function render(liveOnly) {
   if (!liveOnly) return route();
@@ -175,19 +241,31 @@ async function refreshDetail() {
   const chatId = state.detailChat;
   if (!chatId || state.detailFetching) return;
   state.detailFetching = true;
+  const settingsRevision = state.settingsRevision;
+  const requestedAt = Date.now();
   try {
-    const detail = await api('/api/sessions/' + encodeURIComponent(chatId) + '?turns=' + turnPageSize());
-    if (state.detailChat !== chatId) return;
+    const detail = await api('/api/sessions/' + encodeURIComponent(chatId) + '?results=latest&turns=' + turnPageSize());
+    if (state.detailChat !== chatId || settingsRevision !== state.settingsRevision) return;
+    if (state.detail?.card && detail.card?.id !== state.detail.card.id) {
+      historyCache.clear(); location.hash = '#/sessions'; return;
+    }
+    if (redirectDeletedConversation(detail)) return;
+    const replacesStream = state.liveAt && state.liveAt >= state.detailRequestedAt && requestedAt > state.liveAt;
+    state.detailRequestedAt = requestedAt;
     // Only repaint when something actually changed, so typing and scrolling are
     // not disturbed every few seconds.
-    if (!detailChanged(detail)) {
+    if (!replacesStream && !detailChanged(detail)) {
       state.detail = detail;
+      const thread = chatThreads.get(chatThreadKey(chatId, detail.card?.id));
+      if (thread?.retryAt && Date.now() >= thread.retryAt) paintDetail(true);
       return;
     }
     state.detail = detail;
     paintDetail(true);
   } catch (e) {
-    /* keep showing the last good table rather than blanking the page */
+    if (e.status === 404 && state.detailChat === chatId) {
+      historyCache.clear(); location.hash = '#/sessions';
+    }
   } finally {
     state.detailFetching = false;
   }
@@ -198,6 +276,17 @@ async function refreshDetail() {
 function detailChanged(next) {
   const prev = state.detail;
   if (!prev) return true;
+  if (next.card?.title !== prev.card?.title || next.card?.chatType !== prev.card?.chatType || JSON.stringify(displayTags(next.card)) !== JSON.stringify(displayTags(prev.card))) return true;
+  if (next.workspacePath !== prev.workspacePath || next.card?.workspace?.id !== prev.card?.workspace?.id ||
+      next.chatEnabled !== prev.chatEnabled) return true;
+  if (next.roleSelectionEnabled !== prev.roleSelectionEnabled) return true;
+  if (next.modelPreference !== prev.modelPreference || next.modelSelectionEnabled !== prev.modelSelectionEnabled) return true;
+  if (next.cardWriteHint !== prev.cardWriteHint || next.cardManagement !== prev.cardManagement) return true;
+  if (next.externalEnabled !== prev.externalEnabled || JSON.stringify(next.executions) !== JSON.stringify(prev.executions)) return true;
+  if (JSON.stringify(next.conversations) !== JSON.stringify(prev.conversations) || next.card?.id !== prev.card?.id || next.card?.deleting !== prev.card?.deleting || next.sessionId !== prev.sessionId || next.snapshotState !== prev.snapshotState ||
+      next.live?.sessionId !== prev.live?.sessionId || next.live?.state !== prev.live?.state ||
+      next.live?.snapshotState !== prev.live?.snapshotState) return true;
+  if (JSON.stringify(next.live?.current) !== JSON.stringify(prev.live?.current) || next.live?.last?.id !== prev.live?.last?.id) return true;
   if ((next.turnTotal ?? 0) !== (prev.turnTotal ?? 0)) return true;
   const a = next.turnsList?.[0];
   const b = prev.turnsList?.[0];
@@ -224,126 +313,17 @@ function turnPageSize() {
   return 50;
 }
 
-/* ---------- overview ---------- */
-// Time ranges offered on the overview. Each one drives both the KPI cards and
-// the token chart; the server picks a slice width that suits the span.
-const RANGES = [
-  { hours: 168, label: '7 天', axis: '7 天前', kpi: '近 7 天' },
-  { hours: 72, label: '3 天', axis: '3 天前', kpi: '近 3 天' },
-  { hours: 24, label: '24 小时', axis: '24h 前', kpi: '近 24h' },
-  { hours: 3, label: '3 小时', axis: '3h 前', kpi: '近 3h' },
-];
-function currentRange() {
-  const want = state.rangeHours ?? 3;
-  return RANGES.find((r) => r.hours === want) || RANGES[3];
+function catalogEmpty(title, detail) {
+  return '<section class="panel catalog-empty"><strong>'+esc(title)+'</strong><p>'+esc(detail)+'</p></section>';
 }
 
-async function renderOverview() {
-  const app = $('#app');
-  const range = currentRange();
-  const path = `/api/overview?hours=${range.hours}`;
-  const target = location.hash;
-  let ov;
-  try {
-    ov = await historyAPI(path);
-    if (!state.liveAt) {
-      try { state.sessions = (await historyAPI('/api/sessions')).sessions || []; }
-      catch (e) { /* history is still useful without live cards */ }
-    }
-  } catch (e) {
-    if (location.hash === target && currentRange().hours === range.hours) app.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
-    return;
-  }
-  if (location.hash !== target || currentRange().hours !== range.hours) return;
-  if (!$('#overview-history', app)) {
-    app.innerHTML = '<div id="overview-history"></div><section style="margin-top:18px"><div class="row" style="justify-content:space-between;margin-bottom:10px"><span class="label">实时会话</span><a class="faint mono" href="#/sessions" style="font-size:12px">全部 →</a></div><div id="overview-live"></div></section>';
-  }
-  const sessions = liveSessions();
-  const changed = paintHTML($('#overview-history', app), h`
-    <section class="kpis">
-      <div id="overview-live-kpi" style="display:contents"></div>
-      ${kpi(`${range.kpi} 轮次`, ov.turns ?? 0, `失败 ${ov.failedTurns ?? 0}`, 'blue')}
-      ${kpi('缓存命中率', ov.cacheHitRate ? pct(ov.cacheHitRate) : '—', '按输入 token', 'gold')}
-      ${kpi('输入 token', fmtTokens(ov.tokens?.input), `缓存 ${fmtTokens(ov.tokens?.cached)} · 新 ${fmtTokens(ov.tokens?.new)}`, '')}
-      ${kpi('输出 token', fmtTokens(ov.tokens?.output), `推理 ${fmtTokens(ov.tokens?.reasoning)}`, '')}
-      ${kpi('轮次耗时', fmtMs(ov.p95Ms), `P50 ${fmtMs(ov.p50Ms)} · 均值 ${fmtMs(ov.avgMs)}`, '')}
-    </section>
-    <section class="panel" style="margin-top:14px">
-      <div class="panel-h chart-heading">
-        <h3>${range.label} token</h3>
-        <div class="chart-controls">
-          <nav class="tabs range-tabs" data-range aria-label="统计时间范围">
-            ${RANGES.map((r) => `<a href="#/overview" data-hours="${r.hours}" class="${r.hours === range.hours ? 'active' : ''}">${r.label}</a>`).join('')}
-          </nav>
-          <span class="faint mono">${ov.buckets?.length ?? 0} 段 · 每段 ${sliceLabel(range.hours, ov.buckets?.length ?? 0)}</span>
-        </div>
-      </div>
-      <div class="chart">
-        <div class="legend">
-          <span><i style="background:var(--teal)"></i>缓存命中</span>
-          <span><i style="background:var(--gold)"></i>未缓存</span>
-          <span><i style="background:var(--blue)"></i>输出</span>
-          <span><i style="background:var(--red)"></i>失败轮次</span>
-        </div>
-        ${stackChart(ov.buckets || [], range.axis)}
-      </div>
-    </section>
-  `);
-  const active = sessions.filter((s) => s.state === 'running' || s.state === 'waiting').length;
-  paintHTML($('#overview-live-kpi', app), kpi('活跃会话', sessions.length, `运行中 ${active}`, 'teal'));
-  paintHTML($('#overview-live', app), liveCards(sessions, 6));
-  if (!changed) return;
-  for (const link of app.querySelectorAll('[data-range] a')) {
-    link.addEventListener('click', (ev) => {
-      ev.preventDefault();
-      state.rangeHours = Number(link.dataset.hours);
-      historyCache.delete(`/api/overview?hours=${state.rangeHours}`);
-      renderOverview();
-    });
-  }
+function pageHeading(title, actions = '', count = null) {
+  const total = count == null ? '' : `<span class="page-count mono">${esc(count)}</span>`;
+  return `<header class="page-heading"><div class="page-title"><h1>${esc(title)}</h1>${total}</div>${actions}</header>`;
 }
 
-// sliceLabel renders the width of one chart bar for the chosen range.
-function sliceLabel(hours, buckets) {
-  if (!buckets) return '—';
-  const minutes = Math.max(1, Math.round((hours * 60) / buckets));
-  if (minutes < 60) return `${minutes} 分钟`;
-  const h = minutes / 60;
-  return Number.isInteger(h) ? `${h} 小时` : `${h.toFixed(1)} 小时`;
-}
-
-function kpi(label, value, sub, tone) {
-  return `<div class="kpi ${tone}"><div class="label">${esc(label)}</div><div class="val">${value}</div><div class="sub">${esc(sub)}</div></div>`;
-}
-
-// stackChart renders the token timeline. axisStart labels the left edge with
-// the range that is being shown.
-function stackChart(buckets, axisStart) {
-  const W = 1200, H = 150, pad = 2;
-  if (!buckets.length) return '<div class="empty">暂无数据</div>';
-  const peak = Math.max(0, ...buckets.map((b) => (b.cached || 0) + (b.new || 0) + (b.output || 0)));
-  const max = Math.max(1, peak);
-  const bw = W / buckets.length;
-  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" height="${H}" preserveAspectRatio="none">`;
-  buckets.forEach((b, i) => {
-    const x = i * bw + pad, w = Math.max(1, bw - pad * 2);
-    let y = H;
-    const parts = [['cached', 'var(--teal)'], ['new', 'var(--gold)'], ['output', 'var(--blue)']];
-    for (const [key, color] of parts) {
-      const val = b[key] || 0;
-      if (!val) continue;
-      const hgt = (val / max) * (H - 6);
-      y -= hgt;
-      svg += `<rect x="${x}" y="${y}" width="${w}" height="${hgt}" fill="${color}" opacity="${key === 'output' ? .75 : .9}"></rect>`;
-    }
-    if (b.failed) {
-      svg += `<rect x="${x}" y="${H - 3}" width="${w}" height="3" fill="var(--red)"></rect>`;
-    }
-  });
-  // The axis reports the peak bar total; the chart scaling above uses the same
-  // numbers, so derive both from one pass.
-  svg += `</svg><div class="axis"><span>峰值 ${fmtTokens(peak)}</span><span>${esc(axisStart || '24h 前')}</span><span>现在</span></div>`;
-  return svg;
+function pageError(title, error, actions = '') {
+  return pageHeading(title, actions) + `<div class="panel empty">加载失败：${esc(error.message)}</div>`;
 }
 
 /* ---------- sessions ---------- */
@@ -354,47 +334,401 @@ function sortSessions(a, b) {
   return new Date(b.lastActivityAt || b.lastSeen || 0) - new Date(a.lastActivityAt || a.lastSeen || 0);
 }
 
-function sessionCard(s) {
-  const ctx = s.context;
-  const used = ctx ? ctx.used : 0;
-  const budget = ctx ? ctx.budget : 0;
-  const usedPct = budget ? Math.min(100, (used / budget) * 100) : 0;
-  const segs = ctx?.segments?.length ? ctx.segments.filter((x) => x.key !== 'free') : [];
-  let bar = '';
-  if (segs.length) {
-    bar = segs.map((x) => `<i style="width:${Math.max(0.4, x.percent)}%;background:${toneColor[x.tone] || 'var(--teal)'}" title="${esc(x.label)} ${x.tokens}"></i>`).join('');
-  } else if (budget) {
-    bar = `<i style="width:${usedPct}%;background:var(--teal)"></i>`;
+function sortOfflineTasks(a, b) {
+  const time = row => Math.max(0, Date.parse(row.lastSeen) || 0);
+  return time(b) - time(a) || Number(!!b.sessionId) - Number(!!a.sessionId) ||
+    (a.card?.title || a.chatId).localeCompare(b.card?.title || b.chatId, 'zh-CN') ||
+    a.chatId.localeCompare(b.chatId);
+}
+
+function sourceLabel(card) {
+  if (card?.origin === 'schedule') return '定时计划';
+  if (card?.origin === 'a2a') return 'A2A · '+card.instance.replace(/^\$a2a\//,'');
+  if (card?.origin === 'webhook') return 'Webhook · '+card.instance;
+  if (card?.source === 'external') return '外部工单 · ' + card.instance;
+  if (card?.source === 'wecom' && card.botId) return '企业微信 · ' + card.botId;
+  return ({wecom:'企业微信机器人', dashboard:'管理后台'})[card?.source] || card?.source || '';
+}
+function wecomTag(card) {
+  if (card?.source !== 'wecom') return '';
+  return ({group:'企微群聊', single:'企微私聊'})[card.chatType] || '企业微信';
+}
+
+function displayTags(card, {forFilter = false} = {}) {
+  const source = Object.entries(card?.sourceTags || {})
+    .filter(([key, value]) => forFilter || value !== card.title || !['wecomGroupName', 'wecomSenderName'].includes(key))
+    .map(([, value]) => value);
+  return [...new Set([...source, ...(card?.tags || [])])];
+}
+
+function tagChips(tags, card) {
+  return tags.map(tag => {
+    let label = tag;
+    if (tag === card?.sourceTags?.wecomSenderId) label = '发起人 ID · ' + tag;
+    else if (tag === card?.sourceTags?.wecomSenderName) label = '发起人 · ' + tag;
+    return `<span class="task-tag" title="${esc(label)}">${esc(label)}</span>`;
+  }).join('');
+}
+
+function cardBadge(card) {
+  if (!card) return '';
+  const source = wecomTag(card) || sourceLabel(card);
+  return `<div class="detail-tags"><span class="pill detail-source" title="${esc(sourceLabel(card))}">${esc(source)}</span>${tagChips(displayTags(card), card)}</div>`;
+}
+function rememberCards(data) {
+  state.sessions = data.sessions || [];
+  state.threadOwners = data.threadOwners || {};
+  state.cardManagement = !!data.cardManagement;
+}
+function knownCard(key) { return state.sessions.find(row => row.chatId === (state.threadOwners?.[key] || key))?.card; }
+function chatThreadKey(key, cardId) { return cardId ? cardId + '/' + key : key; }
+
+async function taskRoleChoices(scope) {
+  const query=new URLSearchParams({scope:'task',...scope});
+  const [definitions,catalog]=await Promise.all([
+    api('/api/definitions').catch(()=>null),
+    api('/api/role-packages?'+query).catch(err=>({roles:[],error:err.message || '角色包目录暂不可用。',workspaceUnavailable:err.status===400}))
+  ]);
+  const packages=new Map((catalog?.roles || []).filter(pkg=>pkg.main).map(pkg=>[pkg.id,pkg]));
+  const roles=[];
+  const bound=new Set();
+  for(const role of definitions?.roles || []){
+    if(role.id==='default' || (role.package && !packages.has(role.package)))continue;
+    roles.push({...role,source:packages.get(role.package)?.source});
+    bound.add(role.package);
   }
-  // A running turn has not settled yet, so its usage is not in the totals.
-  // Show the last completed turn instead of a misleading zero.
-  const live = s.state === 'running' || s.state === 'waiting';
-  const tok = live && s.last?.usage
-    ? { input: s.last.usage.turnInput, cached: s.last.usage.turnCached, output: s.last.usage.turnOutput, live: true }
-    : { input: s.tokens?.input, cached: s.tokens?.cached, output: s.tokens?.output, live: false };
-  const model = s.model || '—';
-  return `<a class="card" href="#/session/${encodeURIComponent(s.chatId)}">
-    <div class="card-head">
-      <span class="chat">${esc(s.chatId)}</span>
-      ${statePill(s.state)}
-    </div>
+  for(const pkg of packages.values()){
+    if(!bound.has(pkg.id))roles.push({id:pkg.id,name:pkg.id.split('/').pop(),source:pkg.source,instruction:pkg.description});
+  }
+  const issues=catalog.error ? [catalog.error] : catalogIssues(catalog);
+  if(!definitions)issues.push('已保存角色暂不可用。');
+  return {roles,notice:issues.join(' '),workspaceUnavailable:!!catalog.workspaceUnavailable};
+}
+
+function fillRoleOptions(select,roles,defaultValue='') {
+  const groups = {
+    builtin: {label:'系统角色', options:[]},
+    project: {label:'当前工作区', options:[]},
+    user: {label:'全局角色', options:[]},
+    custom: {label:'自定义角色', options:[]}
+  };
+  for(const role of roles){
+    const option=new Option(role.name,role.id);
+    if(role.source==='project')option.dataset.project='true';
+    (groups[role.source] || groups.custom).options.push(option);
+  }
+  const fragment = document.createDocumentFragment();
+  for (const group of Object.values(groups)) {
+    const options = group.options.sort((a,b) => a.text.localeCompare(b.text,'zh-CN'));
+    if (group === groups.builtin) options.unshift(new Option('默认 Agent',defaultValue));
+    if (!options.length) continue;
+    const section = document.createElement('optgroup');
+    section.label = group.label;
+    section.append(...options);
+    fragment.append(section);
+  }
+  select.replaceChildren(fragment);
+}
+
+function bindChatRoleField(dialog, taskKey) {
+  const select=$('#chat-role-choice',dialog), status=$('#chat-role-status',dialog);
+  let generation=0;
+  let previousGlobal='';
+  return async (scope={})=>{
+    const request=++generation;
+    if(!select.disabled)previousGlobal=select.selectedOptions[0]?.dataset.project ? '' : select.value;
+    select.disabled=true;
+    select.replaceChildren(new Option(scope?'正在读取角色…':'请先选择工作区',''));
+    status.textContent='';
+    if(!scope)return;
+    const {roles,notice,workspaceUnavailable}=await taskRoleChoices(taskKey?{task:taskKey}:scope);
+    if(request!==generation || !dialog.open)return;
+    if(workspaceUnavailable){
+      select.replaceChildren(new Option('工作区不可用',''));
+      const hint=$('#workspace-hint',dialog) || status;
+      hint.textContent=notice;
+      return;
+    }
+    fillRoleOptions(select,roles);
+    select.value=roles.some(role=>role.id===previousGlobal && role.source!=='project')?previousGlobal:'';
+    select.disabled=false;
+    status.textContent=notice;
+  };
+}
+
+function showCardDialog({title, label, initial, tags, automaticTags = [], selectWorkspace = false, initialWorkspace = '', selectRole = false, taskKey = '', description, confirm, pending, submit}, trigger) {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'card-dialog';
+  dialog.setAttribute('aria-labelledby', 'card-dialog-title');
+  if (description) dialog.setAttribute('aria-describedby', 'card-dialog-description');
+  dialog.innerHTML = `<form>
+    <h2 id="card-dialog-title">${esc(title)}</h2>
+    ${label ? `<label for="card-dialog-name">${esc(label)}</label><input id="card-dialog-name" autocomplete="off" required>` : ''}
+    ${selectWorkspace ? workspaceField() : ''}
+    ${selectRole ? '<fieldset class="workspace-field"><legend>对话角色</legend><select id="chat-role-choice" aria-label="对话角色" aria-describedby="chat-role-status"><option value="">默认 Agent</option></select><small class="workspace-path" id="chat-role-status" role="status"></small></fieldset>' : ''}
+    ${automaticTags.length ? `<fieldset class="auto-tag-group"><legend>自动标签（只读）</legend><div class="card-tags">${tagChips(automaticTags)}</div></fieldset>` : ''}
+    ${tags ? `<label for="card-tag-input">${automaticTags.length ? '手动标签' : '标签'}</label><div class="tag-editor">
+      <ul class="tag-list" aria-label="已添加的标签"></ul>
+      <div class="tag-entry"><input id="card-tag-input" autocomplete="off" placeholder="输入标签，按回车添加"><button type="button" class="add-tag">添加</button></div>
+      <span class="visually-hidden tag-feedback" role="status"></span></div>` : ''}
+    ${description ? `<p id="card-dialog-description">${esc(description)}</p>` : ''}
+    <p class="action-error" role="alert"></p>
+    <div class="dialog-actions"><button type="button" class="card-action">取消</button>
+      <button type="submit" class="card-action ${label ? 'primary' : 'destructive'}">${esc(confirm)}</button></div>
+  </form>`;
+  const input = $('input', dialog);
+  const tagInput = $('#card-tag-input', dialog);
+  const selectedTags = [...(tags || [])];
+  const loadRoles=selectRole?bindChatRoleField(dialog,taskKey):null;
+  let workspace=null;
+  const cancel = $('.dialog-actions button', dialog);
+  const action = $('button[type="submit"]', dialog);
+  const error = $('.action-error', dialog);
+  const origin = location.hash;
+  let busy = false;
+  const leave = () => dialog.close();
+  window.addEventListener('hashchange', leave, {once:true});
+  dialog.onclose = () => {
+    window.removeEventListener('hashchange', leave);
+    dialog.remove();
+    if (location.hash !== origin) return;
+    if (trigger?.isConnected) { trigger.focus(); return; }
+    const replacement = trigger?.id ? document.getElementById(trigger.id) :
+      [...document.querySelectorAll('[data-card-id]')].find(b => b.dataset.cardId === trigger?.dataset.cardId && b.className === trigger?.className);
+    (replacement || $('#new-card'))?.focus();
+  };
+  cancel.onclick = leave;
+  dialog.oncancel = ev => { if (busy) ev.preventDefault(); };
+  const validate = () => {
+    const name = input?.value.trim() || '';
+    const tooLong = name !== initial && [...name].length > 80;
+    const draft = tagInput?.value.trim() || '';
+    const tagError = [...draft].length > 80 ? '标签最多 80 个字符。' :
+      draft && selectedTags.length >= 12 && !selectedTags.includes(draft) ? '最多可添加 12 个标签。' : '';
+    error.textContent = tagError || (tooLong ? '名称最多可输入 80 个字符。' : '');
+    action.disabled = busy || (selectRole && $('#chat-role-choice',dialog).disabled) || !!input && (!name || tooLong || !!tagError);
+    if (tagInput) $('.add-tag', dialog).disabled = busy || !draft || !!tagError;
+  };
+  if (input) {
+    input.value = initial || '';
+    input.oninput = validate;
+  }
+  if (tagInput) {
+    const list = $('.tag-list', dialog);
+    const feedback = $('.tag-feedback', dialog);
+    const paintTags = () => {
+      list.innerHTML = selectedTags.map((tag, index) =>
+        `<li class="edit-tag"><span>${esc(tag)}</span><button type="button" class="tag-remove" data-index="${index}" aria-label="${esc('移除标签 ' + tag)}">×</button></li>`).join('');
+      validate();
+    };
+    list.onclick = event => {
+      const button = event.target.closest('.tag-remove');
+      if (busy || !button) return;
+      const [removed] = selectedTags.splice(Number(button.dataset.index), 1);
+      feedback.textContent = '已移除标签 ' + removed;
+      paintTags();
+      tagInput.focus();
+    };
+    const add = $('.add-tag', dialog);
+    add.onclick = () => {
+      const value = tagInput.value.trim();
+      if (add.disabled || !value) return;
+      if (selectedTags.includes(value)) {
+        feedback.textContent = '标签已存在 ' + value;
+      } else {
+        selectedTags.push(value);
+        feedback.textContent = '已添加标签 ' + value;
+      }
+      tagInput.value = '';
+      paintTags();
+      tagInput.focus();
+    };
+    tagInput.oninput = validate;
+    tagInput.onkeydown = event => {
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return;
+      event.preventDefault();
+      add.click();
+    };
+    paintTags();
+  }
+  $('form', dialog).onsubmit = async ev => {
+    ev.preventDefault();
+    if (busy || action.disabled || (workspace && !dialog.querySelector("form").reportValidity())) return;
+    busy = true;
+    action.disabled = cancel.disabled = true;
+    if (input) input.readOnly = true;
+    if (tagInput) tagInput.readOnly = true;
+    action.textContent = pending;
+    error.textContent = '';
+    try {
+      const draft = tagInput?.value.trim();
+      const values = draft && !selectedTags.includes(draft) ? [...selectedTags, draft] : selectedTags;
+      const roleId=selectRole?$('#chat-role-choice',dialog).value:undefined;
+      const destination = await submit(input?.value.trim(), values, workspace ? await workspace() : undefined,roleId);
+      if (dialog.open && location.hash === origin) {
+        dialog.close();
+        if (destination && destination !== location.hash) location.hash = destination;
+        else await route();
+      }
+    } catch (e) {
+      if (dialog.open) error.textContent = e.message;
+    } finally {
+      busy = false;
+      if (input) input.readOnly = false;
+      if (tagInput) tagInput.readOnly = false;
+      action.disabled = cancel.disabled = false;
+      action.textContent = confirm;
+    }
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+  const reloadRoles=async scope=>{
+    const loading=loadRoles(scope);
+    validate();
+    await loading;
+    validate();
+  };
+  if(selectWorkspace)workspace=bindWorkspaceField(dialog,initialWorkspace,selectRole?reloadRoles:null);
+  else if(selectRole)reloadRoles();
+  validate();
+  (input || cancel).focus();
+  if (initial) input.select();
+  return dialog;
+}
+
+function newConversation(card, trigger) {
+  showCardDialog({title:'新建对话', label:'对话名称', selectRole:true,taskKey:card.key, confirm:'新建对话', pending:'创建中…',
+    submit: async (title,tags,workspaceId,roleId) => {
+      const conv = await mutateCard('/api/sessions/' + encodeURIComponent(card.key) + '/conversations', 'POST', {cardId:card.id, title,roleId});
+      return '#/session/' + encodeURIComponent(conv.key);
+    }}, trigger);
+}
+
+async function mutateCard(path, method, input) {
+  const response = await fetch(path, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(input)});
+  if (response.status === 401) { location.assign('/login'); throw new Error('请重新登录'); }
+  if (!response.ok) {
+    const error = await response.json();
+    const failure=new Error(error.error || '操作失败');
+    failure.status=response.status;
+    throw failure;
+  }
+  historyCache.clear();
+  if (response.status !== 204) return response.json();
+}
+
+function createCard(trigger, initialWorkspace = '') {
+  showCardDialog({title:'新建任务', label:'任务名称', tags:[], selectWorkspace:true,selectRole:true, initialWorkspace, confirm:'新建任务', pending:'创建中…',
+    submit: async (title, tags, workspaceId,roleId) => {
+      const card = await mutateCard('/api/sessions', 'POST', {title, tags, workspaceId,roleId});
+      return '#/session/' + encodeURIComponent(card.key);
+    }}, trigger);
+}
+
+function renameCard(card, trigger) {
+  const tags = card.tags || [];
+  const labels = {wecomSenderId:'发起人 ID', wecomSenderName:'发起人', wecomChatId:'群 ID', wecomGroupName:'群名'};
+  const automaticTags = [wecomTag(card), ...Object.entries(card.sourceTags || {}).map(([key, value]) =>
+    labels[key] ? labels[key] + ' · ' + value : value)].filter(Boolean);
+  showCardDialog({title:'编辑任务', label:'任务名称', initial:card.title, tags, automaticTags,
+    description:card.source === 'wecom' && card.chatType === 'group'
+      ? '默认使用企微群名，手动改名后会保留自定义名称。群 ID 会自动显示为标签。' : '',
+    confirm:'保存', pending:'保存中…',
+    submit: (title, values) => {
+      const tagsChanged = JSON.stringify(values) !== JSON.stringify(tags);
+      if (title === card.title && !tagsChanged) return;
+      return mutateCard('/api/sessions/' + encodeURIComponent(card.key), 'PATCH',
+        {cardId:card.id, title:title === card.title ? undefined : title, tags:tagsChanged ? values : undefined});
+    }
+  }, trigger);
+}
+
+function renameButton(card, enabled, detail = false) {
+  return `<button type="button" class="card-action rename-action" ${detail ? 'id="rename-card"' : ''} ${enabled && !card.deleting ? '' : 'disabled'}
+    data-rename-key="${esc(card.key)}" data-card-id="${esc(card.id)}" aria-label="${esc('编辑任务：' + card.title)}" title="编辑任务">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg>${detail ? '编辑任务' : ''}
+  </button>`;
+}
+
+function deleteCard(card, chatId, sessionId, trigger) {
+  const confirm = card.deleting ? '重试删除' : '删除任务';
+  const consequence = card.source === 'wecom' ? '该聊天下次发言时会创建新任务。' : '';
+  showCardDialog({title:confirm, description:`删除「${card.title || chatId}」将一并删除任务内所有对话、会话快照、录制和轮次历史。此操作无法撤销。${consequence}`,
+    confirm, pending:'删除中…', submit: async () => {
+      try {
+        await mutateCard('/api/sessions/' + encodeURIComponent(chatId), 'DELETE', {cardId:card.id, sessionId});
+      } catch (e) {
+        historyCache.delete('/api/sessions');
+        if (state.detailChat === chatId) await refreshDetail();
+        else if (location.hash === '#/sessions') await renderSessions();
+        throw e;
+      }
+      for (const key of chatThreads.keys()) if (key.startsWith(card.id + '/')) chatThreads.delete(key);
+      return state.detail?.card?.id === card.id ? '#/sessions' : '';
+    }}, trigger);
+}
+
+function deleteButton(card, chatId, enabled, detail = false) {
+  const label = card.deleting ? '重试删除' : '删除任务';
+  return `<button type="button" class="card-action delete-action" ${detail ? 'id="delete-card"' : ''} ${enabled ? '' : 'disabled'}
+    data-delete-key="${esc(chatId)}" data-card-id="${esc(card.id)}" aria-label="${esc(label + '：' + (card.title || chatId))}" title="${label}">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg>${detail ? label : ''}
+  </button>`;
+}
+
+function manageableCard(link, card, chatId) {
+  if (!card) return link;
+  return `<div class="card-item">${link}${renameButton(card, state.cardManagement)}${deleteButton(card, chatId, state.cardManagement)}</div>`;
+}
+
+function bindCardActions(root) {
+  for (const button of root.querySelectorAll('[data-rename-key]:enabled')) {
+    button.onclick = () => {
+      const card = knownCard(button.dataset.renameKey);
+      if (card?.id === button.dataset.cardId) renameCard(card, button);
+    };
+  }
+  for (const button of root.querySelectorAll('[data-delete-key]:enabled')) {
+    button.onclick = () => {
+      const key = button.dataset.deleteKey;
+      const card = knownCard(key);
+      if (card?.id !== button.dataset.cardId) return;
+      const row = state.sessions.find(item => item.chatId === key);
+      const live = state.liveAt ? state.live[key] : row?.live;
+      deleteCard(card, key, live?.sessionId || row?.sessionId || '', button);
+    };
+  }
+}
+
+function cardSummary({row, card, status, snapshot, when, failed}) {
+  const title = card?.title || row.chatId;
+  const tag = wecomTag(card);
+  const tags = displayTags(card);
+  const source = tag ? '' : sourceLabel(card);
+  const model = row.model;
+  return manageableCard(`<a class="card" href="#/session/${encodeURIComponent(row.chatId)}">
+    <div class="card-heading"><strong class="card-name" title="${esc(title)}">${esc(title)}</strong></div>
     <div class="card-meta">
-      <span>模型 <b>${esc(model)}</b></span>
-      <span>轮次 <b>${s.turns ?? 0}</b></span>
-      <span>失败 <b>${s.failedTurns ?? 0}</b></span>
+      ${tag ? `<span class="wecom-tag" title="${esc(sourceLabel(card))}">${esc(tag)}</span>` : ''}
+      ${source ? `<span class="card-source" title="${esc(source)}">${esc(source)}</span>` : ''}
+      ${model ? `<span class="card-model" title="${esc('模型：' + model)}">${esc(model)}</span>` : ''}
     </div>
-    <div class="ctxbar">${bar}</div>
-    <div class="ctx-note">
-      <span>${budget ? fmtTokens(used) + ' / ' + fmtTokens(budget) + ' ctx' : '上下文 未知'}</span>
-      <span>${budget ? Math.round(usedPct) + '%' : ''}</span>
+    ${tags.length ? `<div class="card-tags">${tagChips(tags, card)}</div>` : ''}
+    <div class="card-activity">
+      <span class="card-state" ${snapshot ? `title="${esc(snapshot)}"` : ''}>${status}${snapshot ? `<span class="visually-hidden">，${esc(snapshot)}</span>` : ''}</span>
+      <span>${row.turns ?? 0} 轮</span>
+      ${failed > 0 ? `<span class="card-failure">${failed} 次失败</span>` : ''}
+      ${Date.parse(when) > 0 ? `<time datetime="${esc(when)}" title="最近活动">${dt(when)}</time>` : ''}
     </div>
-    <div class="tokrow">
-      <span>${tok.live ? '上轮输入' : '输入'} <b>${fmtTokens(tok.input)}</b></span>
-      <span>缓存 <b>${fmtTokens(tok.cached)}</b></span>
-      <span>输出 <b>${fmtTokens(tok.output)}</b></span>
-      <span class="faint">${s.lastActivityAt ? ts(s.lastActivityAt) : ''}</span>
-    </div>
-  </a>`;
+  </a>`, card, row.chatId);
+}
+
+function sessionCard(s) {
+  return cardSummary({
+    row:s, card:knownCard(s.chatId), status:statePill(s.state), snapshot:snapshotLabel(s.snapshotState, true),
+    when:s.lastActivityAt, failed:s.failedTurns,
+  });
 }
 
 async function renderSessions() {
@@ -403,36 +737,136 @@ async function renderSessions() {
   let data;
   try { data = await historyAPI('/api/sessions'); }
   catch (e) {
-    if (location.hash === target) app.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`;
+    if (location.hash === target) app.innerHTML = pageError('任务', e);
     return;
   }
   if (location.hash !== target) return;
-  state.sessions = data.sessions || [];
-  const live = liveSessions();
-  const liveIDs = new Set(live.map((s) => s.chatId));
-  const offline = state.sessions.filter((row) => !liveIDs.has(row.chatId));
-  if (!$('#sessions-live', app)) {
-    app.innerHTML = '<div id="sessions-heading" class="row" style="justify-content:space-between;margin-bottom:12px"></div><div id="sessions-live"></div><div id="sessions-history"></div>';
+  rememberCards(data);
+  paintSessions(data);
+}
+
+function taskGroupHeading(title, count) {
+  return `<h2 class="task-group-heading"><span class="task-group-label">${title}<span class="task-group-count">${count}<span class="visually-hidden"> 个任务</span></span></span></h2>`;
+}
+
+function paintSessions(data) {
+  const app = $('#app');
+  const query = (state.taskNameFilter || '').trim().toLowerCase();
+  const selectedTag = state.taskTagFilter;
+  const filtered = !!(query || selectedTag || state.sourceFilter);
+  const cardsByKey = new Map();
+  for (const row of state.sessions) {
+    if (row.card) cardsByKey.set(state.threadOwners[row.chatId] || row.chatId, row.card);
   }
-  paintHTML($('#sessions-heading', app), `<span class="label">会话 · ${live.length + offline.length}</span><span class="faint mono">实时 ${live.length}</span>`);
-  paintHTML($('#sessions-live', app), liveCards(live));
-  paintHTML($('#sessions-history', app), offline.length ? `<div class="label" style="margin:22px 0 10px">历史会话（进程已退出）</div><div class="cards">${offline.map(offlineCard).join('')}</div>` : '');
+  // Each card opens its most active conversation. Other conversations remain selectable in detail.
+  const seen = new Set();
+  const firstForCard = row => {
+    const key = state.threadOwners[row.chatId] || row.chatId;
+    const card = cardsByKey.get(key);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    if (state.sourceFilter && (card?.origin || card?.source) !== state.sourceFilter) return false;
+    if (query && !(card?.title || row.chatId).toLowerCase().includes(query)) return false;
+    if (selectedTag && selectedTag !== wecomTag(card) && !displayTags(card, {forFilter:true}).includes(selectedTag)) return false;
+    return true;
+  };
+  const live = liveSessions().sort(sortSessions).filter(firstForCard);
+  const offline = state.sessions.filter(row => row.card?.deleting || (row.card && row.card.source !== 'wecom') ||
+    row.turns !== 0 || row.snapshotState !== 'missing').sort(sortOfflineTasks).filter(firstForCard);
+  const enteringList = !$('#sessions-live', app);
+  if (enteringList) {
+    app.innerHTML = `<section class="sessions-view" id="sessions-view" aria-label="任务"><header id="sessions-heading" class="page-heading"></header>
+      <div class="task-filters" role="search" aria-label="筛选任务">
+        <label class="task-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input type="search" id="task-name-filter" aria-label="搜索任务名" placeholder="搜索任务名" autocomplete="off"></label>
+        <label class="task-select"><span aria-hidden="true">标签</span><select id="task-tag-filter" aria-label="按标签筛选"></select></label>
+        <label class="task-select"><span aria-hidden="true">来源</span><select id="source-filter" aria-label="任务来源"></select></label>
+        <button type="button" class="card-action" id="clear-task-filters">清除筛选</button>
+      </div><div id="sessions-live"></div><div id="sessions-history"></div></section>`;
+    $('#sessions-view', app).onclick = event => {
+      const link = event.target.closest('a.card');
+      if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey) {
+        state.taskListReturn = {hash:link.hash, top:link.getBoundingClientRect().top};
+      }
+    };
+  }
+  const sourceNames = {a2a:'A2A',wecom:'企业微信机器人',dashboard:'管理后台',external:'外部工单',webhook:'Webhook',schedule:'定时计划'};
+  const sources = new Set(state.sessions.map(row => row.card?.origin || row.card?.source).filter(Boolean));
+  if (state.sourceFilter) sources.add(state.sourceFilter);
+  const sourceOptions = [...sources].sort().map(s => `<option value="${esc(s)}">${esc(sourceNames[s] || s)}</option>`).join('');
+  const tags = new Set();
+  for (const card of cardsByKey.values()) {
+    for (const tag of displayTags(card, {forFilter:true})) tags.add(tag);
+    const autoTag = wecomTag(card);
+    if (autoTag) tags.add(autoTag);
+  }
+  if (selectedTag) tags.add(selectedTag);
+  const tagOptions = [...tags].sort((a,b) => a.localeCompare(b, 'zh-CN')).map(t =>
+    `<option value="${esc(t)}">${esc(t)}</option>`).join('');
+  paintHTML($('#sessions-heading', app), `<div class="page-title"><h1>任务</h1><span class="task-tally mono" role="status"><span id="sessions-count"></span><span id="sessions-total"></span></span><span id="sessions-presence"></span></div>
+    <div class="page-actions"><button class="card-action" id="new-card" ${data.cardManagement ? '' : 'disabled'}><span aria-hidden="true">＋</span> 新建任务</button></div>
+    ${data.cardWriteHint ? `<p class="card-write-hint">${esc(data.cardWriteHint)}</p>` : ''}`);
+  const matches = live.length + offline.length;
+  $('#sessions-count', app).textContent = matches;
+  $('#sessions-total', app).textContent = filtered ? ' / ' + seen.size : '';
+  const presence = $('#sessions-presence', app);
+  presence.textContent = '实时 ' + live.length;
+  presence.className = live.length ? 'is-live' : '';
+  const source = $('#source-filter', app);
+  paintHTML(source, '<option value="">全部</option>' + sourceOptions);
+  source.value = state.sourceFilter || '';
+  source.dataset.active = String(!!source.value);
+  source.onchange = () => { state.sourceFilter = source.value; paintSessions(data); };
+  const tag = $('#task-tag-filter', app);
+  paintHTML(tag, '<option value="">全部</option>' + tagOptions);
+  tag.value = selectedTag || '';
+  tag.dataset.active = String(!!tag.value);
+  tag.onchange = () => { state.taskTagFilter = tag.value; paintSessions(data); };
+  const name = $('#task-name-filter', app);
+  if (name.value !== (state.taskNameFilter || '')) name.value = state.taskNameFilter || '';
+  name.oninput = () => { state.taskNameFilter = name.value; paintSessions(data); };
+  const clear = $('#clear-task-filters', app);
+  clear.disabled = !(filtered || name.value);
+  clear.onclick = () => {
+    state.taskNameFilter = state.taskTagFilter = state.sourceFilter = '';
+    paintSessions(data);
+    name.focus();
+  };
+  const create = $('#new-card', app);
+  if (data.cardManagement && create) create.onclick = () => createCard(create);
+  paintHTML($('#sessions-live', app), live.length ? taskGroupHeading('实时任务', live.length) + liveCards(live) : '');
+  const empty = filtered ? '没有符合筛选条件的任务。' : '暂无任务。';
+  paintHTML($('#sessions-history', app), offline.length
+    ? taskGroupHeading('未运行的任务', offline.length) + `<task-grid class="cards">${offline.map(offlineCard).join('')}</task-grid>`
+    : live.length ? '' : `<div class="panel empty">${empty}</div>`);
+  bindCardActions(app);
+  if (enteringList && state.taskListReturn) {
+    const saved = state.taskListReturn;
+    state.taskListReturn = null;
+    const link = [...app.querySelectorAll('a.card')].find(card => card.hash === saved.hash);
+    if (link) {
+      link.focus({preventScroll:true});
+      window.scrollBy(0, link.getBoundingClientRect().top - saved.top);
+    }
+  }
+}
+
+function snapshotLabel(status, live = false) {
+  if (live && (!status || status === 'present')) return '';
+  const labels = { present: '快照已保存', missing: '快照缺失', incomplete: '快照不完整', unavailable: '快照无法检查', invalid_id: '会话 ID 无效' };
+  return labels[status] || '历史';
+}
+
+function snapshotPill(status, live = false) {
+  const label = snapshotLabel(status, live);
+  return label ? `<span class="pill">${esc(label)}</span>` : '';
 }
 
 function offlineCard(x) {
-  return `<a class="card" href="#/session/${encodeURIComponent(x.chatId)}">
-    <div class="card-head"><span class="chat">${esc(x.chatId)}</span><span class="pill">历史</span></div>
-    <div class="card-meta">
-      <span>模型 <b>${esc(x.model || '—')}</b></span>
-      <span>轮次 <b>${x.turns ?? 0}</b></span>
-      <span>失败 <b>${x.failed ?? 0}</b></span>
-    </div>
-    <div class="tokrow">
-      <span>输入 <b>${fmtTokens(x.tokensIn)}</b></span>
-      <span>输出 <b>${fmtTokens(x.tokensOut)}</b></span>
-      <span class="faint">${x.lastSeen ? dt(x.lastSeen) : ''}</span>
-    </div>
-  </a>`;
+  const status = x.card?.deleting ? '<span class="pill">待完成删除</span>'
+    : x.card && !x.sessionId ? '<span class="pill">未启动</span>' : snapshotPill(x.snapshotState);
+  return cardSummary({
+    row:x, card:x.card, status, when:x.lastSeen, failed:x.failed,
+  });
 }
 
 /* ---------- session detail ---------- */
@@ -443,52 +877,110 @@ async function renderDetail(chatId) {
   state.detailChat = chatId;
   state.detail = null;
   state.detailFetching = false;
+  const requestedAt = Date.now();
   let detail;
-  try { detail = await api('/api/sessions/' + encodeURIComponent(chatId) + '?turns=' + turnPageSize()); }
-  catch (e) { app.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; return; }
+  try { detail = await api('/api/sessions/' + encodeURIComponent(chatId) + '?results=latest&turns=' + turnPageSize()); }
+  catch (e) {
+    if (state.detailChat === chatId) app.innerHTML = pageError('任务详情', e);
+    return;
+  }
   if (state.detailChat !== chatId) return; // navigated away meanwhile
+  if (redirectDeletedConversation(detail)) return;
+  state.detailRequestedAt = requestedAt;
   state.detail = detail;
   paintDetail(false);
+  if (state.taskListReturn) window.scrollTo(0, 0);
   // Keep the table current while the view stays open.
   startDetailRefresh();
+}
+
+// The original conversation also serves as the task URL. After deletion
+// that URL takes the user to a surviving conversation.
+function redirectDeletedConversation(detail) {
+  const threads = detail.conversations;
+  if (detail.chatId !== detail.card?.key || !threads?.length || threads.some(c => c.key === detail.chatId)) return false;
+  location.replace('#/session/' + encodeURIComponent(threads[0].key));
+  return true;
+}
+
+function conversationNavigation(detail, live) {
+  const manual = detail.card?.source === 'dashboard';
+  if (!manual && !(detail.card?.source === 'external' && detail.conversations?.length > 1)) return '';
+  const writable = manual && detail.cardManagement && !detail.card.deleting;
+  const tabs = (detail.conversations || []).map(c => {
+    const active = c.key === detail.chatId;
+    const deleteLabel = c.deleting ? '重试删除对话' : '删除对话';
+    let disabledReason = '';
+    if (active && writable && !c.deleting) {
+      if (!detail.conversations.some(other => other.key !== c.key && !other.deleting)) {
+        disabledReason = '这是任务的最后一段对话，无法单独删除';
+      } else if (live && ['starting','running','waiting'].includes(live.state)) {
+        disabledReason = '请在当前轮次结束后删除';
+      }
+    }
+    const controls = active && writable ? `<span class="conversation-actions">
+      <button id="rename-conversation" type="button" title="对话改名" aria-label="${esc('对话改名：' + c.title)}" ${c.deleting ? 'disabled' : ''}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button>
+      <button id="delete-conversation" type="button" title="${disabledReason || deleteLabel}" aria-label="${esc(deleteLabel + '：' + c.title)}" ${disabledReason ? `disabled aria-description="${esc(disabledReason)}"` : ''}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></button>
+      </span>` : '';
+    return `<span class="conversation-tab"><a href="#/session/${encodeURIComponent(c.key)}" title="${esc(c.title)}"
+      ${active ? 'aria-current="page"' : ''}>${esc(c.title)}</a>${controls}</span>`;
+  }).join('');
+  return `<nav class="conversation-nav" aria-label="任务对话"><div class="conversation-tabs">${tabs}</div>
+    ${writable ? '<button id="new-conversation" type="button"><span aria-hidden="true">＋</span> 新建对话</button>' : ''}</nav>`;
 }
 
 function paintDetail(liveOnly) {
   const d = state.detail;
   if (!d) return;
   const app = $('#app');
-  const live = state.live[d.chatId] || d.live;
+  const useStream = state.liveAt && state.liveAt >= state.detailRequestedAt;
+  const live = useStream ? state.live[d.chatId] : d.live;
   const cur = live?.current;
   const ctx = live?.context;
   const turns = d.turnsList || [];
   const totalTurns = d.turnTotal ?? turns.length;
   void liveOnly;
 
-  const ring = ctx && ctx.budget ? ringSVG(ctx) : '<div class="empty" style="padding:0">—</div>';
-
-  const head = `<section class="detail-head">
-    <div>
-      <div class="row" style="gap:10px">
-        <span class="chat">${esc(d.chatId)}</span>
-        ${statePill(live?.state || (d.sessionId ? 'idle' : 'dead'))}
+  const contextFraction = ctx?.budget ? Math.max(0, Math.min(1, ctx.percentUsed || ctx.used / ctx.budget || 0)) : null;
+  const contextTone = contextFraction > .85 ? 'red' : contextFraction > .65 ? 'gold' : 'teal';
+  const currentConversation = d.conversations?.find(c => c.key === d.chatId);
+  const conversationNav = conversationNavigation(d, live);
+  const back = '<a class="backlink" href="#/sessions">← 任务</a>';
+  const actions = `<div class="page-actions">${back}${d.card ? renameButton(d.card, d.cardManagement, true) + deleteButton(d.card, d.chatId, d.cardManagement, true) : ''}</div>`;
+  const head = pageHeading(d.card?.title || d.chatId, actions);
+  const summary = `<section class="panel detail-head">
+    <div class="panel-h"><h3>会话概况</h3>${cardBadge(d.card)}</div>
+    <div class="detail-identity">
+      <div class="detail-badges">
+        <strong class="detail-model" aria-label="当前模型">${esc((live ? live.model : d.model) || '模型未知')}</strong>
+        ${(d.card && !live && !d.sessionId ? '<span class="pill">未启动</span>' : statePill(live?.state || 'dead'))}
+        ${snapshotPill(live ? live.snapshotState : d.snapshotState, !!live)}
         ${cur ? `<span class="pill run"><span data-elapsed>${fmtDuration(Date.now() - new Date(cur.startedAt).getTime())}</span> · ${esc(cur.phase || 'running')}</span>` : ''}
       </div>
-      <div class="detail-meta">
-        <span>session <b>${esc(live?.sessionId || d.sessionId || '—')}</b></span>
-        <span>模型 <b>${esc(live?.model || d.model || '—')}</b></span>
-        <span>pid <b>${live?.pid || '—'}</b></span>
-        <span>重启 <b>${live?.restarts ?? 0}</b></span>
-        <span>cwd <b>${esc(live?.cwd || '—')}</b></span>
-        <span>版本 <b>${esc(live?.nekocodeVersion || '—')}</b></span>
-      </div>
+      ${d.cardWriteHint ? `<p class="card-write-hint">${esc(d.cardWriteHint)}</p>` : ''}
+      <dl class="detail-meta">
+        ${currentConversation?.roleName ? '<dt>对话角色</dt><dd>'+esc(currentConversation.roleName)+'</dd>' : ''}
+        <dt>会话 ID</dt><dd>${esc((live ? live.sessionId : d.sessionId) || '—')}</dd>
+        ${d.card?.workspace ? `<dt>工作区</dt><dd><a class="backlink" href="#/workspaces/${encodeURIComponent(d.card.workspace.id)}">${esc(d.card.workspace.name)}</a></dd>` : ''}
+        <dt>工作目录</dt><dd>${esc(live?.cwd || d.workspacePath || d.card?.workspace?.path || '—')}</dd>
+      </dl>
+      <dl class="detail-process">
+        <div><dt>PID</dt><dd>${live?.pid || '—'}</dd></div>
+        <div><dt>重启</dt><dd>${live?.restarts ?? '—'}</dd></div>
+        <div><dt>版本</dt><dd>${esc(live?.nekocodeVersion || '—')}</dd></div>
+      </dl>
     </div>
-    <div class="row" style="gap:12px">${ring}
-      <div class="gauge" style="min-width:150px">
-        <div class="g no-bar"><span>轮次</span><span class="v">${live?.turns ?? d.turns}</span></div>
-        <div class="g no-bar"><span>失败</span><span class="v">${live?.failedTurns ?? d.failed}</span></div>
-        <div class="g no-bar"><span>输入 token</span><span class="v">${fmtTokens(live?.tokens?.input ?? d.tokensIn)}</span></div>
-        <div class="g no-bar"><span>输出 token</span><span class="v">${fmtTokens(live?.tokens?.output ?? d.tokensOut)}</span></div>
-      </div>
+    <div class="detail-usage">
+      <dl class="detail-counts">
+        <div><dt>轮次</dt><dd>${live?.turns ?? d.turns ?? 0}</dd></div>
+        <div><dt>失败</dt><dd>${live?.failedTurns ?? d.failed ?? 0}</dd></div>
+        <div><dt>输入 token</dt><dd>${fmtTokens(live?.tokens?.input ?? d.tokensIn)}</dd></div>
+        <div><dt>输出 token</dt><dd>${fmtTokens(live?.tokens?.output ?? d.tokensOut)}</dd></div>
+      </dl>
+      <div class="detail-context"><span>上下文占用</span><span>${contextFraction === null ? '—' : `${fmtTokens(ctx.used)} / ${fmtTokens(ctx.budget)} · ${Math.round(contextFraction * 100)}%`}</span></div>
+      ${contextFraction === null ? '' : `<div class="detail-meter" aria-hidden="true"><i style="width:${100*contextFraction}%;background:var(--${contextTone})"></i></div>`}
     </div>
   </section>`;
 
@@ -496,7 +988,7 @@ function paintDetail(liveOnly) {
     <section class="panel">
       <div class="panel-h">
         <h3>执行流水</h3>
-        <span class="faint mono" style="font-size:12px">${live ? 'LIVE · ' + ts(live.lastActivityAt) : '已退出'}</span>
+        <span class="faint mono" style="font-size:12px">${cur ? '本轮 · ' + ts(live.lastActivityAt) : (live?.last || turns.length ? '最近完成' : '等待运行')}</span>
       </div>
       ${feedHTML(live, turns)}
     </section>
@@ -504,10 +996,12 @@ function paintDetail(liveOnly) {
       <div class="panel-h"><h3>轮次明细</h3><span class="faint mono" style="font-size:12px">${turns.length} / ${totalTurns}</span></div>
       ${turnStrip(cur ? 'cur' : 'last', cur, live?.last || turns[0])}
       ${turnsTable(turns)}
+      ${totalTurns > turns.length ? `<nav class="history-pages"><a href="#/turns/${encodeURIComponent(d.chatId)}/2">查看更早轮次 →</a></nav>` : ''}
     </section>
   </div>`;
 
-  const right = `<div class="grid">
+  const right = `<div class="grid detail-sidebar">
+    ${summary}
     <section class="panel">
       <div class="panel-h"><h3>上下文构成</h3><span class="faint mono" style="font-size:12px">${ctx ? 'budget ' + fmtTokens(ctx.budget) : '未知'}</span></div>
       <div style="padding:12px 14px 14px">
@@ -518,7 +1012,59 @@ function paintDetail(liveOnly) {
 
   rememberScroll();
   pruneScrollMemory();
-  app.innerHTML = head + `<div class="split2" style="margin-top:14px">${left}${right}</div>`;
+  const panels = `<div class="split2" style="margin-top:14px">${left}${right}</div>`;
+  if (d.chatEnabled || turns.length) {
+    // SSE refreshes the metrics every second. Leave the form mounted so a
+    // repaint never interrupts focus, text selection or IME composition.
+    if (!$('#detail-panels', app) || app.dataset.chat !== chatThreadKey(d.chatId, d.card?.id) || !!$('#chat-form', app) !== !!d.chatEnabled || !!$('#chat-role', app) !== !!(d.roleSelectionEnabled && d.chatEnabled)) {
+      app.innerHTML = '<div id="detail-summary"></div><div id="detail-chat"></div><div id="detail-panels"></div>';
+      app.dataset.chat = chatThreadKey(d.chatId, d.card?.id);
+      mountChat($('#detail-chat', app), d.chatId, d.card?.id, d.modelSelectionEnabled && d.chatEnabled, d.chatEnabled, d.roleSelectionEnabled && d.chatEnabled);
+      if(d.roleSelectionEnabled && d.chatEnabled) mountRolePicker($('#detail-chat', app),d);
+      if (d.chatEnabled && d.modelSelectionEnabled) mountModelPicker($('#detail-chat', app), d);
+    }
+    if (d.chatEnabled && d.modelSelectionEnabled) updateModelPicker($('#detail-chat', app), d, live);
+    if(d.roleSelectionEnabled && d.chatEnabled) updateRolePicker($('#detail-chat',app), d, live);
+    syncChatHistory(app.dataset.chat, d);
+    const hint = $('#chat-hint', app);
+    if (hint) hint.textContent = (live ? live.snapshotState : d.snapshotState) === 'missing'
+      ? '原快照缺失，空闲后发送将新建会话。' : (d.card?.source === 'external' ? '后台追问仅在本任务中显示。事件结果按来源配置投递。' : d.card?.source === 'dashboard' ? '这个任务的对话和执行结果仅在管理后台显示。' : '与企微共用此会话。本轮直接回复显示在后台，独立任务复核沿用企微投递。');
+    paintHTML($('#detail-summary', app), head + executionPanel(d));
+    paintHTML($('#detail-conversations', app), conversationNav);
+    paintHTML($('#detail-panels', app), panels);
+  } else {
+    app.innerHTML = '<div id="detail-summary">' + head + executionPanel(d) + '</div>' +
+      (conversationNav ? '<section class="panel">' + conversationNav + '</section>' : '') + panels;
+  }
+  for (const button of app.querySelectorAll('[data-redeliver]')) {
+    button.onclick = async () => {
+      button.disabled = true;
+      try {
+        await mutateCard('/api/sessions/' + encodeURIComponent(d.chatId) + '/executions/' + encodeURIComponent(button.dataset.redeliver) + '/redeliver', 'POST', {cardId:d.card.id});
+        if (state.detailChat === d.chatId) await refreshDetail();
+      } catch (e) { window.alert(e.message); } finally { button.disabled = false; }
+    };
+  }
+  const addDialog = $('#new-conversation', app);
+  if (addDialog) addDialog.onclick = () => newConversation(d.card, addDialog);
+  const renameThread = $('#rename-conversation', app);
+  if (renameThread) renameThread.onclick = () => showCardDialog({
+    title:'对话改名', label:'对话名称', initial:currentConversation.title, confirm:'保存', pending:'保存中…',
+    submit:title => mutateCard('/api/sessions/' + encodeURIComponent(d.chatId) + '/conversation', 'PATCH', {cardId:d.card.id,title})
+  },renameThread);
+  const deleteThread = $('#delete-conversation', app);
+  if (deleteThread && !deleteThread.disabled) deleteThread.onclick = () => showCardDialog({
+    title:'删除对话', description:`将删除「${currentConversation.title}」及其绑定的 NekoCode 会话、录制和轮次历史。此操作无法撤销。`,
+    confirm:'删除对话', pending:'删除中…', submit:async () => {
+      await mutateCard('/api/sessions/' + encodeURIComponent(d.chatId) + '/conversation', 'DELETE', {cardId:d.card.id,sessionId:live?.sessionId || d.sessionId || ''});
+      chatThreads.delete(chatThreadKey(d.chatId,d.card.id));
+      return '#/session/' + encodeURIComponent(d.card.key);
+    }
+  },deleteThread);
+  const rename = $('#rename-card', app);
+  if (d.cardManagement && !d.card?.deleting && rename) rename.onclick = () => renameCard(d.card, rename);
+  const remove = $('#delete-card', app);
+  if (d.cardManagement && remove) remove.onclick = () => deleteCard(d.card, d.chatId, live?.sessionId || d.sessionId || '', remove);
   restoreScroll();
   // The turn list is rebuilt on every repaint, so its rows need binding each
   // time; the helper skips rows that are already wired.
@@ -527,6 +1073,507 @@ function paintDetail(liveOnly) {
   // snapshot. The span is re-created on every repaint, so the ticker only
   // updates it when it still belongs to this turn.
   tickTurnClock(cur);
+}
+
+const chatThreads = new Map();
+// Load newest first so a long conversation opens immediately. Older pages
+// are prepended automatically. Polls only read newly settled turns.
+async function syncChatHistory(threadId, detail) {
+  const thread = chatThreads.get(threadId);
+  const history = thread.history;
+  const head = detail.turnsList?.[0]?.id;
+  const total = detail.turnTotal ?? detail.turnsList?.length ?? 0;
+  thread.detail = detail;
+  if (thread.pending || thread.loading === history || Date.now() < thread.retryAt) return;
+  if (thread.synced?.head === head && thread.synced?.total === total) return;
+  if (!head) {
+    history.clear();
+    thread.synced = {head, total};
+    thread.notice = '';
+    repaintChat(threadId);
+    return;
+  }
+  const active = () => thread.history === history && chatThreads.get(threadId) === thread;
+  thread.loading = history;
+  thread.retryAt = 0;
+  const seen = new Set();
+  const fetchPages = async after => {
+    let number = total;
+    let before = '';
+    do {
+      const query = before ? 'before=' + encodeURIComponent(before) : 'through=' + encodeURIComponent(head);
+      const page = await api('/api/sessions/' + encodeURIComponent(detail.chatId) + '/messages?' + query +
+        (after ? '&after=' + encodeURIComponent(after) : ''));
+      if (!active()) return;
+      for (const turn of page.turns) {
+        turn.number = number--;
+        seen.add(turn.id);
+        history.set(turn.id, turn);
+      }
+      thread.local = thread.local.filter(turn => !hasRecordedReply(history, turn));
+      thread.notice = page.next ? '正在加载更早的消息…' : '';
+      repaintChat(threadId);
+      before = page.next;
+    } while (before);
+  };
+  try {
+    if (!history.size) {
+      thread.notice = '正在加载对话记录…';
+      repaintChat(threadId);
+    }
+    const previous = thread.synced;
+    if (previous?.head && head !== previous.head && total > previous.total) {
+      await fetchPages(previous.head);
+    }
+    // A rebuild, deletion or concurrent insertion can change older records.
+    // Reconcile against a complete snapshot if the incremental count differs.
+    if (active() && (!seen.has(head) || history.size !== total)) {
+      seen.clear();
+      await fetchPages('');
+      if (!active()) return;
+      for (const id of history.keys()) if (!seen.has(id)) history.delete(id);
+    }
+    if (active()) thread.synced = {head, total};
+  } catch {
+    if (active()) {
+      thread.notice = '对话记录读取失败，稍后自动重试。';
+      thread.retryAt = Date.now() + HISTORY_REFRESH_MS;
+    }
+  } finally {
+    if (active()) {
+      thread.loading = null;
+      repaintChat(threadId);
+      if (thread.detail && thread.detail !== detail) syncChatHistory(threadId, thread.detail);
+    }
+  }
+}
+
+function repaintChat(threadId) {
+  const app = $('#app');
+  const log = $('#chat-log', app);
+  if (log && app.dataset.chat === threadId) paintChatMessages($('#chat-send', app), log, chatThreads.get(threadId));
+}
+
+function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelection) {
+  const threadId = chatThreadKey(chatId, cardId);
+  let thread = chatThreads.get(threadId);
+  if (!thread) {
+    thread = {draft:'', history:new Map(), local:[], pending:false};
+    chatThreads.set(threadId, thread);
+  }
+  panel.innerHTML = `<section class="panel chat-reader"><div id="detail-conversations"></div><div class="panel-h chat-heading"><div class="chat-heading-main"><h3>对话记录</h3>
+        <button type="button" id="chat-latest" aria-controls="chat-log" hidden>↓ 回到最新</button></div>
+      <div class="chat-toolbar">
+      ${roleSelection ? `<div class="chat-settings"><label class="model-caption" for="chat-role">角色</label><div class="chat-model">
+        <span id="role-current" class="model-current" aria-hidden="true"></span>
+        <select id="chat-role" aria-label="对话角色" aria-describedby="role-status" disabled></select></div><span class="model-status" id="role-status" role="status"></span></div>` : ''}
+      ${modelSelection ? `<div class="chat-settings"><span class="model-caption">模型</span><div class="chat-model">
+          <svg class="model-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="m10 3 7 4-7 4-7-4 7-4Zm-7 7 7 4 7-4M3 13l7 4 7-4"/></svg>
+          <span id="model-current" class="model-current" aria-hidden="true">读取模型…</span>
+          <span id="model-default" class="model-default" aria-hidden="true" hidden>默认</span>
+          <select id="chat-model" aria-label="对话模型" aria-describedby="model-status" disabled><option>正在读取模型…</option></select></div><span class="model-status" id="model-status" role="status"></span></div>` : ''}</div></div>
+    <div class="chat-viewport">
+      <div class="chat-messages" id="chat-log" role="log" aria-label="对话记录" aria-live="polite" tabindex="0"></div>
+    </div></section>
+    ${writable ? `<form id="chat-form" class="panel chat-compose" aria-label="发送消息">
+      <textarea id="chat-input" aria-label="消息内容" placeholder="输入要发给 NekoCode 的消息…" rows="2"></textarea>
+      ${cardId ? '<div class="attach-list" id="attach-list"></div><div id="attach-status" role="status"></div>' : ''}
+      <div class="chat-actions">
+        ${cardId ? `<button type="button" id="attach-pick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5L13.6 2.4a4 4 0 0 1 5.7 5.7l-10 10a2 2 0 0 1-2.8-2.8l9.2-9.2"/></svg>附件</button>
+          <input id="attach-input" type="file" multiple hidden>` : ''}
+        <span class="chat-hint" id="chat-hint"></span>
+        <button id="chat-send" type="submit" title="发送（Ctrl 或 ⌘ + Enter）" aria-keyshortcuts="Control+Enter Meta+Enter">发送<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+      </div>
+    </form>` : ''}`;
+  const input = $('#chat-input', panel);
+  const button = $('#chat-send', panel);
+  const log = $('#chat-log', panel);
+  const latest = $('#chat-latest', panel);
+  log.onscroll = () => {
+    log.dataset.scrollable = String(log.scrollHeight > log.clientHeight);
+    latest.hidden = atChatBottom(log);
+  };
+  latest.onclick = () => {
+    log.focus({preventScroll:true});
+    log.scrollTop = log.scrollHeight;
+    log.onscroll();
+  };
+  paintChatMessages(button, log, thread, true);
+  if (!writable) return;
+  input.onkeydown = event => {
+    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    if (!event.repeat) input.form.requestSubmit();
+  };
+  input.value = thread.draft;
+  input.oninput = () => { thread.draft = input.value; };
+  const picker = $('#attach-input', panel);
+  thread.files ||= [];
+  const paintFiles = () => {
+    const list = $('#attach-list', panel);
+    if (!list) return;
+    list.innerHTML = thread.files.map((file, i) => `<button type="button" class="attach-item" data-remove="${i}" aria-label="移除 ${esc(file.name)}"><span>${esc(file.name)}</span> ×</button>`).join('');
+    list.querySelectorAll('[data-remove]').forEach(item => {
+      item.onclick = () => {
+        thread.files.splice(Number(item.dataset.remove), 1);
+        $('#attach-status', panel).textContent = '';
+        paintFiles();
+        $('#attach-pick', panel).focus();
+      };
+    });
+  };
+  if (picker) {
+    $('#attach-pick', panel).onclick = () => picker.click();
+    picker.onchange = () => {
+      const files = thread.files.concat(Array.from(picker.files));
+      picker.value = '';
+      const error = files.length > 8 ? '一次最多发送 8 个附件' :
+        files.some(file => file.size > 20 * 1024 ** 2) ? '单个附件上限 20 MiB' :
+        files.reduce((n, file) => n + file.size, 0) > 32 * 1024 ** 2 ? '附件合计上限 32 MiB' : '';
+      $('#attach-status', panel).textContent = error;
+      if (!error) { thread.files = files; paintFiles(); }
+    };
+    paintFiles();
+  }
+  $('#chat-form', panel).onsubmit = async event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    const files = thread.files;
+    if ((!text && !files.length) || thread.pending || thread.changingRole || thread.changingModel) return;
+    const headers = {Accept:'application/x-ndjson'};
+    let body;
+    if (files.length) {
+      body = new FormData();
+      body.set('text', text);
+      body.set('cardId', cardId);
+      for (const file of files) body.append('files', file);
+    } else {
+      headers['Content-Type'] = 'application/json';
+      body = JSON.stringify({text, cardId});
+    }
+    thread.files = [];
+    paintFiles();
+    if (picker) $('#attach-status', panel).textContent = '';
+    const startedAt = Date.now();
+    const sent = {localKey:'local:' + (thread.nextKey = (thread.nextKey || 0) + 1),
+      userInput:text, picked:files.map(file => file.name), startedAt, finishedAt:startedAt};
+    thread.local.push(sent);
+    thread.pending = true;
+    thread.preview = new Map();
+    thread.draft = input.value = '';
+    paintChatMessages(button, log, thread);
+    if (modelSelection) $('#chat-model', panel).disabled = true;
+    if (roleSelection) $('#chat-role',panel).disabled = true;
+    try {
+      const response = await fetch('/api/sessions/' + encodeURIComponent(chatId) + '/messages', {
+        method:'POST', headers, body
+      });
+      if (response.status === 401) throw new Error('登录已过期，请重新登录后查看轮次记录。');
+      if (!response.ok) throw new Error((await response.json()).error || '提交失败');
+      const data = await readChatReply(response, edits => {
+        for (const {id, text, replace} of edits) {
+          thread.preview.set(id, replace ? text : (thread.preview.get(id) || '') + text);
+        }
+        const app = $('#app');
+        const log = $('#chat-log', app);
+        if (log && app.dataset.chat === threadId) paintChatPreview(log, thread);
+      });
+      sent.id = data.turnId;
+      if (sent.id) sent.localKey = 'turn:' + sent.id;
+      sent.attachments = data.attachments;
+      sent.finishedAt = Date.parse(data.finishedAt) || sent.finishedAt;
+      sent.isError = data.isError;
+      sent.assistantReply = data.reply || '本轮已完成，没有文本回复。';
+    } catch (err) {
+      sent.partial = previewText(thread);
+      sent.requestError = err.message || '请检查轮次记录。';
+    } finally {
+      thread.pending = false;
+      thread.local = thread.local.filter(turn => !hasRecordedReply(thread.history, turn));
+      thread.preview = null;
+      const app = $('#app');
+      const active = $('#detail-chat', app);
+      if (active && app.dataset.chat === threadId) {
+        paintChatMessages($('#chat-send', active), $('#chat-log', active), thread);
+        if (state.detail?.chatId === chatId) paintDetail(true);
+      }
+    }
+  };
+}
+
+function updateRolePicker(panel,detail,live) {
+  const select=$('#chat-role',panel);
+  const conv=detail.conversations?.find(c=>c.key===detail.chatId);
+  if(!select || !conv)return;
+  const thread=chatThreads.get(chatThreadKey(detail.chatId, detail.card.id));
+  const role=thread.changingRole || conv;
+  const id=role.roleId || '';
+  const label=role.roleName || '默认 Agent';
+  if(panel.roleChoicesReady && !Array.from(select.options).some(o=>o.value===id)){
+    select.add(new Option(label,id));
+    select.lastElementChild.disabled=true;
+  }
+  select.value=id;
+  const current=select.selectedOptions[0]?.text || label;
+  $('#role-current',panel).textContent=current;
+  const busy=thread.pending || ['starting','running','waiting'].includes(live?.state);
+  select.disabled=!panel.roleChoicesReady || busy || !!thread.changingRole || !!thread.changingModel;
+  select.parentElement.title=busy?'本轮结束后可切换角色':current;
+  panel.classList.toggle('saving-role',!!thread.changingRole);
+  select.setAttribute('aria-busy',String(!!thread.changingRole));
+  $('#role-status',panel).textContent=panel.roleError || '';
+  $('#chat-send',panel).disabled=!!(thread.pending || thread.changingRole || thread.changingModel);
+}
+
+function mountRolePicker(panel,detail) {
+  const {chatId,card}=detail;
+  const select=$('#chat-role',panel);
+  const thread=chatThreads.get(chatThreadKey(chatId,card.id));
+  const repaint=()=>{
+    if(panel.isConnected && state.detail?.chatId===chatId && state.detail.card?.id===card.id)paintDetail(true);
+  };
+  taskRoleChoices({task:chatId}).then(({roles,notice})=>{
+    if(!panel.isConnected)return;
+    fillRoleOptions(select,roles);
+    panel.roleChoicesReady=true;
+    panel.roleError=notice;
+    repaint();
+  });
+  select.onchange=async()=>{
+    if(select.disabled)return;
+    const roleId=select.value;
+    thread.changingRole={roleId,roleName:select.selectedOptions[0].text};
+    panel.roleError='';
+    repaint();
+    try {
+      const role=await mutateCard('/api/sessions/'+encodeURIComponent(chatId)+'/role','PUT',{cardId:card.id,roleId});
+      if(state.detail?.chatId===chatId && state.detail.card?.id===card.id){
+        const conv=state.detail.conversations.find(c=>c.key===chatId);
+        if(conv)Object.assign(conv,role);
+        state.settingsRevision=(state.settingsRevision || 0)+1;
+      }
+    } catch(err){panel.roleError=err.message;}
+    finally {thread.changingRole=null;repaint();}
+  };
+}
+
+function updateModelPicker(panel, detail, live) {
+  const select = $('#chat-model', panel);
+  if (!select) return;
+  const thread = chatThreads.get(chatThreadKey(detail.chatId, detail.card.id));
+  const note = $('#model-status', panel);
+  const preference = detail.modelPreference || '';
+  const busy = thread.pending || live?.state === 'running' || live?.state === 'waiting';
+  const current = $('#model-current', panel);
+  $('#model-default', panel).hidden = !panel.catalog || !!preference;
+  if (panel.catalog) {
+    const groups = new Map();
+    for (const option of panel.catalog.models) {
+      const slash = option.name.indexOf('/');
+      const provider = slash < 0 ? '已配置模型' : option.name.slice(0, slash);
+      const alias = slash < 0 ? option.name : option.name.slice(slash + 1);
+      if (!groups.has(provider)) groups.set(provider, []);
+      groups.get(provider).push(`<option value="${esc(option.name)}">${esc(alias === option.model ? alias : alias + ' · ' + option.model)}</option>`);
+    }
+    const options = [...groups].map(([provider, items]) => `<optgroup label="${esc(provider)}">${items.join('')}</optgroup>`).join('');
+    const key = preference || panel.catalog.active;
+    const selected = panel.catalog.models.find(option => option.name === key);
+    const shortName = selected?.model || key.slice(key.indexOf('/') + 1);
+    const defaultModel = panel.catalog.models.find(option => option.name === panel.catalog.active);
+    const missing = preference && !selected;
+    paintHTML(select, `<option value="">跟随默认 · ${esc(defaultModel?.model || panel.catalog.active)}</option>${options}${missing ? `<option disabled value="${esc(preference)}">${esc(preference)}（已移除）</option>` : ''}`);
+    select.value = preference;
+    select.title = key;
+    current.textContent = missing ? shortName + '（已移除）' : shortName;
+  } else {
+    current.textContent = panel.modelError ? '模型不可用' : '读取模型…';
+  }
+  select.disabled = !panel.catalog || busy || !!thread.changingRole || !!thread.changingModel;
+  note.textContent = thread.changingModel ? '正在切换模型…' : panel.modelError || '';
+  select.parentElement.title = busy ? '本轮完成后可更换模型' : select.title || '选择模型';
+  $('#chat-send', panel).disabled = !!(thread.pending || thread.changingRole || thread.changingModel);
+}
+
+function mountModelPicker(panel, detail) {
+  const {chatId, card} = detail;
+  const thread = chatThreads.get(chatThreadKey(chatId, card.id));
+  const select = $('#chat-model', panel);
+  const repaint = () => {
+    if (state.detail?.chatId === chatId && state.detail?.card?.id === card.id) paintDetail(true);
+  };
+  historyAPI('/api/models').then(catalog => {
+    panel.catalog = catalog;
+    repaint();
+  }).catch(err => {
+    panel.modelError = err.status === 501 ? '当前 NekoCode 版本不支持会话模型选择。' : '模型列表暂时不可用，重新打开对话可重试。';
+    select.options[0].textContent = '暂不可选';
+    repaint();
+  });
+  select.onchange = async () => {
+    if (select.disabled || thread.changingModel) return;
+    const model = select.value;
+    thread.changingModel = true;
+    panel.modelError = '';
+    repaint();
+    try {
+      const response = await mutateCard('/api/sessions/' + encodeURIComponent(chatId) + '/model', 'PUT', {cardId:card.id, model});
+      if (state.detail?.chatId === chatId && state.detail?.card?.id === card.id) {
+        state.detail.modelPreference = response.modelPreference;
+        state.settingsRevision = (state.settingsRevision || 0) + 1;
+      }
+    } catch (err) {
+      panel.modelError = err.message;
+    } finally {
+      thread.changingModel = false;
+      repaint();
+    }
+  };
+}
+
+// Network chunks can split both a JSON line and a multi-byte character.
+async function readChatReply(response, onPreview) {
+  if (!response.headers?.get('content-type')?.includes('application/x-ndjson')) return response.json();
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let tail = '';
+  try {
+    for (;;) {
+      const {done, value} = await reader.read();
+      const lines = (tail + decoder.decode(value, {stream:!done})).split('\n');
+      tail = done ? '' : lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const frame = JSON.parse(line);
+        if (frame.type === 'preview') onPreview(frame.edits);
+        if (frame.type === 'result') return frame;
+        if (frame.type === 'error') throw new Error(frame.error || '请求未完成');
+      }
+      if (done) throw new Error('回复连接已中断，可在轮次明细中查看最终结果。');
+    }
+  } finally {
+    reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+function previewText(thread) {
+  return thread.preview ? [...thread.preview.values()].filter(Boolean).join('\n\n') : '';
+}
+
+function atChatBottom(log) {
+  return log.scrollHeight - log.scrollTop - log.clientHeight <= 4;
+}
+
+function paintChatPreview(log, thread, follow = atChatBottom(log)) {
+  const body = $('#chat-preview-text', log);
+  if (!body) return;
+  const text = previewText(thread);
+  // Append ordinary deltas to the same text node to preserve text selections.
+  const node = body.firstChild;
+  if (node && text.startsWith(node.data)) {
+    if (node.length < text.length) node.appendData(text.slice(node.length));
+  } else {
+    body.textContent = text;
+  }
+  $('#chat-preview', log).hidden = !text;
+  $('#chat-wait', log).textContent = text ? '正在回复…' : '等待回复…';
+  if (follow) log.scrollTop = log.scrollHeight;
+  log.onscroll();
+}
+
+function attachmentLinks(turnId, files) {
+  if (!turnId || !files?.length) return '';
+  return `<div class="file-downloads">${files.map((name,i) =>
+    `<a download="${esc(name)}" href="/api/turns/${encodeURIComponent(turnId)}/attachments/${i}">下载 · ${esc(name)}</a>`).join('')}</div>`;
+}
+
+// A pruned recording may still have its index entry. Keep the copy received
+// by this browser until the recording can supply the same messages.
+function hasRecordedReply(history, turn) {
+  const saved = history.get(turn.id);
+  return saved && (saved.userInput || !turn.userInput) &&
+    (saved.assistantReply || saved.error || !turn.assistantReply) &&
+    (saved.attachments?.length || !turn.attachments?.length);
+}
+
+const turnDate = new Intl.DateTimeFormat('zh-CN', {year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+const turnClock = new Intl.DateTimeFormat('zh-CN', {hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+
+function chatTimeHTML(turn) {
+  const stamp = turn.startedAt > 0 ? turn.startedAt : turn.finishedAt;
+  const date = new Date(stamp);
+  if (!(stamp > 0) || !Number.isFinite(date.getTime())) return '';
+  const label = turn.startedAt > 0 ? '开始时间' : '结束时间';
+  const full = turnDate.format(date);
+  const display = date.toDateString() === new Date().toDateString() ? turnClock.format(date) : full;
+  return `<time datetime="${date.toISOString()}" title="${label} ${full}" aria-label="${label} ${full}">${display}</time>`;
+}
+
+function chatTurnHTML(turn, pending) {
+  const files = turn.attachments?.length ? attachmentLinks(turn.id, turn.attachments) :
+    (turn.picked || []).map(name => '<div>附件：' + esc(name) + '</div>').join('');
+  const question = esc(turn.userInput) + files;
+  const round = turn.number > 0 ? `<a class="chat-round" href="#/turn/${encodeURIComponent(turn.id)}" aria-label="查看第 ${turn.number} 轮详情">第 ${turn.number} 轮</a>` : '';
+  const meta = [question ? '<span class="chat-author">用户</span>' : '', chatTimeHTML(turn), round].filter(Boolean);
+  const heading = meta.length ? `<div class="chat-meta">${meta.join('')}</div>` : '';
+  const user = question ? `<div class="turnmsg user"><span class="chat-mark" aria-hidden="true">›</span><div class="turnmsg-v">${question}</div></div>` : '';
+  const response = (role, body, kind = 'assistant') => {
+    const label = question && role === 'NekoCode' ? 'visually-hidden' : 'chat-role';
+    return `<div class="turnmsg ${kind}"><span class="chat-mark" aria-hidden="true" title="${role}">${kind === 'error' ? '!' : '•'}</span>
+      <div class="chat-response"><span class="${label}">${role}</span>${body}</div></div>`;
+  };
+  const reply = turn.assistantReply || turn.error;
+  const answer = reply ? response(turn.isError ? '执行失败' : 'NekoCode', `<div class="turnmsg-v md">${renderMarkdown(reply)}</div>`, turn.isError ? 'error' : 'assistant') : '';
+  const failure = (turn.partial ? response('部分回复', `<div class="turnmsg-v">${esc(turn.partial)}</div>`) : '') +
+    (turn.requestError ? response('请求未完成', `<div class="turnmsg-v">${esc(turn.requestError)}</div>`, 'error') : '');
+  const preview = pending ? response('NekoCode', '<div id="chat-preview" aria-live="off" hidden><div class="turnmsg-v" id="chat-preview-text"></div></div><div id="chat-wait" role="status">等待回复…</div>') : '';
+  return heading + (user + answer + failure + preview || '<p class="chat-log-status">本轮没有录制对话内容。</p>');
+}
+
+function paintChatMessages(button, log, thread, initial = false) {
+  if (button) button.disabled = thread.pending || !!thread.changingRole || !!thread.changingModel;
+  const follow = initial || atChatBottom(log);
+  const top = log.scrollTop;
+  const edge = log.getBoundingClientRect().top;
+  const anchor = !follow && Array.from(log.children).find(el => el.dataset.turnKey && el.getBoundingClientRect().bottom > edge);
+  const anchorOffset = anchor && anchor.getBoundingClientRect().top;
+  // Keep turn elements mounted. Prepending a page or streaming a reply must
+  // not destroy a selection in an older message.
+  const existing = new Map(Array.from(log.children, el => [el.dataset.turnKey, el]));
+  const local = new Set(thread.local);
+  const optimistic = new Set(thread.local.map(t => t.id).filter(Boolean));
+  const turns = [...thread.history.values()].filter(turn => !optimistic.has(turn.id)).concat(thread.local)
+    .sort((a,b) => a.finishedAt - b.finishedAt || (a.sequence ?? Number.MAX_SAFE_INTEGER) - (b.sequence ?? Number.MAX_SAFE_INTEGER));
+  const placeholder = thread.notice || !turns.length;
+  const keys = new Set(turns.map(turn => turn.localKey || 'turn:' + turn.id));
+  if (placeholder) keys.add('notice');
+  for (const [key, el] of existing) if (!keys.has(key)) el.remove();
+  let cursor = log.firstElementChild;
+  function place(key, className, html) {
+    let el = existing.get(key);
+    if (!el) {
+      el = document.createElement('div');
+      el.dataset.turnKey = key;
+      el.className = className;
+    }
+    if (el !== cursor) log.insertBefore(el, cursor);
+    cursor = el.nextElementSibling;
+    if (html !== undefined) paintHTML(el, html);
+    return el;
+  }
+  if (placeholder) place('notice', 'chat-log-status', esc(thread.notice || '暂无对话记录。'));
+  for (const turn of turns) {
+    const el = place(turn.localKey || 'turn:' + turn.id, 'chat-turn');
+    if (el.renderedTurn !== turn || local.has(turn)) {
+      paintHTML(el, chatTurnHTML(turn, thread.pending && turn === thread.local.at(-1)));
+      el.renderedTurn = turn;
+    }
+  }
+  if (thread.pending) paintChatPreview(log, thread, false);
+  if (follow) log.scrollTop = log.scrollHeight;
+  else if (anchor && anchor.isConnected) log.scrollTop += anchor.getBoundingClientRect().top - anchorOffset;
+  else log.scrollTop = top;
+  log.onscroll();
 }
 
 // Scroll positions survive the full innerHTML repaint that every live
@@ -570,17 +1617,6 @@ function tickTurnClock(cur) {
   }, 1000);
 }
 
-function ringSVG(ctx) {
-  const r = 44, c = 2 * Math.PI * r;
-  const pctUsed = Math.max(0, Math.min(1, ctx.percentUsed || (ctx.budget ? ctx.used / ctx.budget : 0)));
-  const color = pctUsed > 0.85 ? 'var(--red)' : pctUsed > 0.65 ? 'var(--gold)' : 'var(--teal)';
-  return `<div class="ring"><svg width="104" height="104" viewBox="0 0 104 104">
-    <circle cx="52" cy="52" r="${r}" fill="none" stroke="var(--line)" stroke-width="7"></circle>
-    <circle cx="52" cy="52" r="${r}" fill="none" stroke="${color}" stroke-width="7" stroke-linecap="round"
-      stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - pctUsed)}" style="transition:stroke-dashoffset .5s"></circle>
-  </svg><div class="c"><b>${fmtTokens(ctx.used)}</b><span>${Math.round(pctUsed * 100)}%</span></div></div>`;
-}
-
 function contextHTML(ctx) {
   const segs = (ctx.segments || []).filter((s) => s.key !== 'free' && s.tokens > 0);
   const stack = segs.map((s) => `<i style="width:${Math.max(0.5, s.percent)}%;background:${toneColor[s.tone] || 'var(--teal)'}" title="${esc(s.label)}"></i>`).join('');
@@ -602,11 +1638,12 @@ function contextHTML(ctx) {
 }
 
 function feedHTML(live, turns) {
-  const acts = (live?.state === 'running' && live.last && !live.last.finishedAt)
-    ? (live.last.activities || [])
-    : (turns[0]?.activities || live?.last?.activities || []);
   const cur = live?.current;
-  const running = live?.state === 'running' || live?.state === 'waiting';
+  const running = !!cur || live?.state === 'running' || live?.state === 'waiting';
+  const last = live?.last;
+  const stored = turns[0];
+  const latest = !last || (stored && Date.parse(stored.finishedAt) > Date.parse(last.finishedAt)) ? stored : last;
+  const acts = (running ? cur?.activities : latest?.activities) || [];
   if (!acts.length) {
     // A turn without tool calls has nothing to list. The phase it ran in is
     // shown in the header, so say what happened instead of implying a gap.
@@ -629,7 +1666,7 @@ function feedHTML(live, turns) {
       <span class="t">${ts(a.at)}</span>
       <span class="i">${icons[a.kind] || '·'}</span>
       <span class="m">${body}${a.isError ? ' <span class="faint">· 失败</span>' : ''}</span>
-      <span class="d">${a.durationMs == null ? '—' : fmtMs(a.durationMs)}</span>
+      <span class="d">${a.inProgress ? '执行中' : a.durationMs == null ? '—' : fmtMs(a.durationMs)}</span>
     </div>`;
   }).join('');
   return `<div class="feed" data-scroll="feed">${rows}</div>`;
@@ -646,7 +1683,7 @@ function stopPill(t) {
 // differ between views (session link, context column) are added by callers.
 function turnCells(t, whenFmt) {
   const tool = `${t.toolCalls ?? 0} / ${t.toolErrors ? `<span style="color:var(--red)">${t.toolErrors}✗</span>` : 0}`;
-  return `<td class="mono">${whenFmt(t.finishedAt)}</td>
+  return `<td class="mono"><a href="#/turn/${encodeURIComponent(t.id)}">${whenFmt(t.finishedAt)}</a></td>
     <td class="num">${fmtMs(t.durationMs)}</td>
     <td class="num">${t.stepCount ?? 0}</td>
     <td class="num">${tool}</td>
@@ -659,9 +1696,9 @@ function turnCells(t, whenFmt) {
 // turnsTable lists recent turns inside a fixed-height scroller so a long
 // history does not stretch the whole page. The scroll position survives the
 // per-snapshot repaint through data-scroll.
-function turnsTable(turns) {
+function turnsTable(turns, whenFmt = ts) {
   if (!turns.length) return '<div class="empty">还没有完成的轮次。</div>';
-  const rows = turns.map((t) => `<tr class="clickable" data-turn="${esc(t.id)}">${turnCells(t, ts)}<td>${stopPill(t)}</td></tr>`).join('');
+  const rows = turns.map((t) => `<tr class="clickable" data-turn="${esc(t.id)}">${turnCells(t, whenFmt)}<td>${stopPill(t)}</td></tr>`).join('');
   return `<div class="tablescroll" data-scroll="turns"><table>
     <thead><tr><th>时间</th><th class="r">耗时</th><th class="r">步数</th><th class="r">工具</th>
       <th class="r">输入</th><th class="r">缓存</th><th class="r">输出</th><th class="r">上下文</th><th>状态</th></tr></thead>
@@ -714,25 +1751,24 @@ function hit(t) {
 // shows its content as long as the file is there.
 async function renderTurn(id) {
   const app = $('#app');
-  const back = `<a href="#/turns" class="backlink">← 轮次</a>`;
-  app.innerHTML = `<div class="turnhead">${back}</div><div class="empty">加载中…</div>`;
+  const target = location.hash;
+  const back = '<a href="#/turns" class="backlink">← 轮次</a>';
+  app.innerHTML = pageHeading('轮次详情', back) + '<div class="panel empty">加载中…</div>';
 
   let data;
   try { data = await api('/api/turns/' + encodeURIComponent(id)); }
   catch (e) {
-    app.innerHTML = `<div class="turnhead">${back}</div>
-      <div class="empty">加载失败：${esc(e.message)}</div>`;
+    if (location.hash === target) app.innerHTML = pageError('轮次详情', e, back);
     return;
   }
+  if (location.hash !== target) return;
   const t = data.turn;
   const acts = t.activities || [];
   const usage = t.usage || {};
   const total = (usage.turnInput ?? 0) + (usage.turnOutput ?? 0);
 
-  app.innerHTML = `<div class="turnhead">
-      ${back}
-      <a href="#/session/${encodeURIComponent(t.chatId)}" class="backlink faint">会话 ${esc(t.chatId)} →</a>
-    </div>
+  const links = `<div class="page-actions">${back}<a href="#/session/${encodeURIComponent(t.chatId)}" class="backlink">所属会话 →</a></div>`;
+  app.innerHTML = `${pageHeading('轮次详情', links)}
 
     <div class="panel turnsummary">
       <div class="turnsummary-main">
@@ -756,9 +1792,9 @@ async function renderTurn(id) {
     <div class="panel turnpanel">
       <div class="panel-h"><h3>对话</h3></div>
       <div class="turnbody">
-        ${data.userInput ? `<div class="turnmsg"><div class="turnmsg-k">用户</div><div class="turnmsg-v">${esc(data.userInput)}</div></div>` : ''}
+        ${data.userInput || data.attachments?.length ? `<div class="turnmsg"><div class="turnmsg-k">用户</div><div class="turnmsg-v">${esc(data.userInput || '')}${attachmentLinks(t.id,data.attachments)}</div></div>` : ''}
         ${data.assistantReply ? `<div class="turnmsg"><div class="turnmsg-k">回复</div><div class="turnmsg-v md">${renderMarkdown(data.assistantReply)}</div></div>` : ''}
-        ${(!data.userInput && !data.assistantReply) ? '<div class="empty">该轮次没有录制消息内容（早期数据，或录制文件已被清理）。</div>' : ''}
+        ${(!data.userInput && !data.assistantReply && !data.attachments?.length) ? '<div class="empty">该轮次没有录制消息内容（早期数据，或录制文件已被清理）。</div>' : ''}
       </div>
     </div>
 
@@ -900,19 +1936,48 @@ function activityRow(a) {
       <span class="k">${ts(a.at)}</span>
       <span><span class="pill ${kind}">${esc(a.kind || '—')}</span></span>
       <span class="c">${esc(label)}${detail}</span>
-      <span class="d">${a.durationMs == null ? '—' : fmtMs(a.durationMs)}</span>
+      <span class="d">${a.inProgress ? '执行中' : a.durationMs == null ? '—' : fmtMs(a.durationMs)}</span>
     </div>`;
+}
+
+async function renderTurnHistory(filter, page) {
+  const app = $('#app'), target = location.hash, size = turnPageSize();
+  page = Number.isSafeInteger(page) && page > 0 ? page : 1;
+  const byChat = filter.chatId !== undefined;
+  const key = encodeURIComponent(filter.chatId || '');
+  const base = byChat ? '#/turns/'+key : '#/failed-turns/'+filter.from+'/'+filter.to;
+  const title = byChat ? '轮次明细' : '失败轮次';
+  const back = byChat ? `<a class="backlink" href="#/session/${key}">返回会话</a>` : '<a class="backlink" href="#/overview">返回概览</a>';
+  if (!byChat && ![filter.from,filter.to].every(n => /^\d+$/.test(n))) {
+    app.innerHTML = pageError(title,new Error('时间范围无效'),back); return;
+  }
+  const query = byChat ? 'chatId='+key : 'failed=1&from='+filter.from+'&to='+filter.to;
+  let data;
+  try { data = await api(`/api/turns?${query}&limit=${size}&offset=${(page-1)*size}`); }
+  catch (e) { if (location.hash === target) app.innerHTML = pageError(title,e,back); return; }
+  if (location.hash !== target) return;
+  const pages = Math.max(1, Math.ceil(data.total / size));
+  if (page > pages) { location.hash = base+'/'+pages; return; }
+  const period = byChat ? '' : `<p class="page-note">${dt(Number(filter.from))} — ${dt(Number(filter.to))}</p>`;
+  app.innerHTML = pageHeading(title,back,data.total) + period +
+    `<section class="panel">${turnsTable(data.turns || [],byChat ? ts : dt)}<nav class="history-pages" aria-label="历史轮次分页">
+      ${page > 1 ? `<a href="${base}/${page-1}">上一页</a>` : ''}
+      <span>${page} / ${pages}</span>${page < pages ? `<a href="${base}/${page+1}">下一页</a>` : ''}
+    </nav></section>`;
+  bindTurnRows(app);
 }
 
 async function renderTurns() {
   const app = $('#app');
+  const target = location.hash;
   let data;
-  try { data = await api('/api/turns?hours=168&limit=100'); } catch (e) { app.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; return; }
+  try { data = await api('/api/turns?hours=168&limit=100'); } catch (e) {
+    if (location.hash === target) app.innerHTML = pageError('轮次', e);
+    return;
+  }
+  if (location.hash !== target) return;
   const turns = data.turns || [];
-  app.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:12px">
-      <span class="label">近 7 天轮次 · ${data.total ?? turns.length}</span>
-      <span class="faint mono" style="font-size:12px">点击行查看轮次详情 · 最多显示 100 条</span>
-    </div>
+  app.innerHTML = `${pageHeading('轮次', '<span class="page-note">近 7 天 · 最多显示 100 条</span>', data.total ?? turns.length)}
     <div class="panel table-overflow" tabindex="0" aria-label="轮次列表，可横向滚动">${turns.length ? `<table>
       <thead><tr><th>结束</th><th>会话</th><th class="r">耗时</th><th class="r">步数</th><th class="r">工具</th>
         <th class="r">输入</th><th class="r">缓存</th><th class="r">输出</th><th>状态</th></tr></thead>
@@ -944,14 +2009,20 @@ const EVENT_KINDS = {
   session_started: { label: '进程启动', tone: 'ok' },
   session_start_failed: { label: '启动失败', tone: 'bad' },
   session_resume_failed: { label: '恢复失败', tone: 'bad' },
+  session_detached: { label: '解除会话绑定', tone: 'idle' },
   session_reaped: { label: '空闲回收', tone: 'idle' },
   session_exited: { label: '进程退出', tone: '' },
 };
 
 async function renderEvents() {
   const app = $('#app');
+  const target = location.hash;
   let data;
-  try { data = await api('/api/events?limit=200'); } catch (e) { app.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; return; }
+  try { data = await api('/api/events?limit=500'); } catch (e) {
+    if (location.hash === target) app.innerHTML = pageError('事件', e);
+    return;
+  }
+  if (location.hash !== target) return;
   const events = data.events || [];
   const rows = events.map((e) => {
     const meta = EVENT_KINDS[e.kind] || { label: e.kind, tone: '' };
@@ -962,21 +2033,16 @@ async function renderEvents() {
         <span class="d" title="${esc(e.detail)}">${esc(e.detail || '')}</span>
       </div>`;
   }).join('');
-  app.innerHTML = `<div class="row" style="justify-content:space-between;margin-bottom:12px">
-      <span class="label">生命周期事件 · ${events.length}</span>
-      <span class="faint mono" style="font-size:12px">最新在前</span>
-    </div>
+  app.innerHTML = `${pageHeading('事件', '<span class="page-note">最近 500 条生命周期事件 · 最新在前</span>', events.length)}
     ${events.length ? `<div class="evlist events-list">${rows}</div>` : '<div class="panel empty">还没有事件。</div>'}`;
 }
 
 /* ---------- boot ---------- */
-document.addEventListener('DOMContentLoaded', async () => {
-  await refreshHealth();
+document.addEventListener('DOMContentLoaded', () => {
   connectStream();
   route();
-  setInterval(refreshHealth, 15000);
   setInterval(() => {
     const tab = (location.hash || '#/overview').split('/')[1] || 'overview';
-    if (tab === 'overview' || tab === 'sessions' || tab === 'turns' || tab === 'events') route();
+    if (['overview','sessions','sources','turns','events'].includes(tab)) route();
   }, 15000);
 });

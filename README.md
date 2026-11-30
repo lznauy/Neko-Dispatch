@@ -1,171 +1,156 @@
-# wecom-bot
+# NekoDispatch
 
-企业微信 AI 机器人守护进程。将企业微信群聊 / 私聊消息桥接到 [NekoCode](https://github.com/lznauy/NekoCode) AI 编程助手 —— 在群里 @机器人 发消息，机器人驱动一个 nekocode 子进程处理并回复结果。
+NekoDispatch 是一个自托管的 NekoCode 任务管理后台。你可以在浏览器里选一个项目，让 Agent 阅读代码、修改文件或整理报告。企业微信消息、定时计划、Webhook、外部工单和其他 Agent 也可以发起任务。NekoCode 在部署机器上执行，NekoDispatch 负责把指令送到对应的项目，并保存对话、执行结果和投递状态。
 
-```
-企业微信 (WebSocket) ⇄ wecom-bot daemon ⇄ 每群一个 nekocode --headless 子进程
-```
+例如，你可以在某个仓库里让 Agent 根据最近七天的 Git 提交写一份周报。指令调好后，把它和执行角色存成模板，再建一个每七天运行一次的计划。之后每期周报都在同一张任务卡里，有各自的对话，也可以自动发到指定的企微私聊。
 
-## 功能特性
+## 在本机跑起来
 
-- **官方 WebSocket 协议接入**：企业微信"智能机器人"协议（认证订阅、心跳、被动回复、主动发送），断线自动重连（指数退避，1s → 30s 封顶）
-- **按会话路由**：群聊按 ChatID、私聊按发送者 UserID 路由到独立 session，会话间上下文隔离
-- **正常对话体验**：群聊中精确剥离已配置的机器人名称及别名后交给模型；只回复最终结果，不发中间输出
-- **消息去重**：msgid 去重（TTL 10 分钟、容量上限 4096），抑制平台重投递；session 内另有 uuid 去重
-- **语音支持**：语音消息自动取转写文本
-- **工具自动审批**：群聊场景无人值守，nekocode 的工具调用请求一律放行，反向提问一律拒绝
-- **会话恢复**：chatID → session_id 映射持久化到工作区（`.wecom-sessions.json`），daemon 重启或子进程重建后自动 `--resume` 恢复对话上下文；恢复失败自动回退新建会话
-- **文件发送**：`/file <路径>` 命令将工作区文件上传（分片上传，上限约 50MB）后发送到会话
-- **共享工作区（可选）**：通过 `WECOM_SHARED_WORKDIR` 让所有会话共用同一个已存在的文档工作区
+先为运行服务的账户配置好 NekoCode 和可用模型。NekoDispatch 优先从 `PATH` 查找 `nekocode-headless`，也支持带 headless 模式的 `nekocode-tui`。使用其他安装路径时，可通过 `NEKOCODE_BIN` 指定可执行文件。
 
-## 架构
+在仓库根目录用 Go 1.26 或更高版本编译，启动一个可写的本地后台。首次体验只需要浏览器和 NekoCode，无需企微账号。
 
-```
-┌─────────────┐   wss    ┌──────────┐  NDJSON/stdio  ┌──────────────────┐
-│  企业微信     │ ⇄──────⇄ │ wecom-bot │ ⇄────────────⇄ │ nekocode-tui      │
-│  智能机器人   │          │  (Go)     │  （每会话一进程） │ --headless 子进程  │
-└─────────────┘          └──────────┘                └──────────────────┘
+```sh
+go build -o nekodispatch .
+./nekodispatch -obs-addr 127.0.0.1:8766 -obs-chat
 ```
 
-三个模块：
+打开 [本机管理后台](http://127.0.0.1:8766/)。
 
-| 模块 | 职责 |
-|---|---|
-| `wecom/` | 企业微信 WS 协议客户端：认证、30s 心跳（75s 读超时探测）、消息/事件解析、被动回复（stream）与主动发送（Markdown / 文件，带 ack 等待、20KB 文本截断）、临时素材分片上传。同 BotID 被抢占时返回 `ErrSuperseded`，进程退出而非重连 |
-| `router/` | chatID → Session 映射；会话按需创建、退出自动清理；msgID 去重；@前缀剥离与 `/file` 命令处理；会话恢复映射的持久化；为每个会话分配工作目录 |
-| `session/` | 管理 nekocode `--headless`（可选 `--resume`）子进程，NDJSON over stdio 双向通信；提取 session_id；只把 `result`（最终结果）帧回发到群；自动应答 `control_request` |
+1. 在「工作区 → 添加自定义工作区」选择一个项目目录。只想临时试用时，可以跳过这一步。
+2. 在「任务 → 新建任务」填写名称，先选工作区，再选对话角色。临时任务选「默认工作区」，系统会为它分配专属目录。
+3. 在初始对话里发送「读一下当前目录，告诉我这个项目怎么启动」。可以在原对话继续追问，也可以在同一任务里新开对话，用独立的上下文处理另一件事。
 
-### 消息处理流程
+Linux 和 macOS 也可以从仓库运行 `sh install.sh` 安装已发布的二进制，然后用 `nekodispatch -obs-chat` 启动。安装目录和指定版本的用法见[安装脚本](install.sh)。
 
-1. 收到消息 → msgID 去重 → 确定 chatID（群 ChatID 或私聊 UserID）
-2. 群聊消息剥离已配置的 `@机器人名称`；`/file` 命令转入文件发送流程，不进会话
-3. 该 chatID 无会话则创建：按持久化映射尝试 `--resume` 恢复，否则新建；子进程 cwd 设为对应工作目录
-4. 消息正文转发给子进程，AI 处理期间群内保持安静（无"处理中"提示）
-5. 最终结果（`result` 帧）以 Markdown 回发群聊（30s 超时）；中间输出不发送
-6. 发送失败或子进程退出 → 销毁会话，提示重新发送；15s 内即失败的 resume 会话自动清除映射回退新建
+## 工作区、角色和模板怎么选
 
-## 配置
+| 你要决定的事 | 在哪里设置 | 生效范围 |
+| --- | --- | --- |
+| Agent 在哪个目录工作 | 新建任务时选**工作区** | 任务创建后固定使用这个目录。任务内的对话共享文件，各自保留聊天上下文。多个任务可以选择同一个自定义工作区。 |
+| 这段对话由谁执行 | 对话工具栏选**角色**和模型 | 先选工作区，才能列出其中的项目角色。对话空闲时可切换角色或模型，下一轮使用新选择。 |
+| 哪条指令需要反复执行 | 在「模板与角色」建**任务模板** | 模板保存任务指令和一个可独立运行的全局角色。可手动运行，也可由定时计划或消息、事件规则引用。入队时记录模板版本，日后能查到当时用的指令。 |
+| 谁发来请求、什么时候执行 | 在「触发与连接」设置**连接**和**触发规则** | 连接保存机器人或业务系统的接入信息。规则决定哪些消息或事件创建任务、用哪个工作区和指令。仅在后台运行的定时计划可独立创建。 |
 
-支持命令行参数或环境变量（`docker-compose` 用环境变量）：
+### 角色从哪里来
 
-| 参数 | 环境变量 | 默认值 | 说明 |
-|---|---|---|---|
-| `-bot-id` | `WECOM_BOT_ID` | — | 企业微信机器人 BotID（必填） |
-| `-secret` | `WECOM_BOT_SECRET` | — | 机器人 Secret（必填） |
-| `-bot-names` | `WECOM_BOT_NAMES` | 空 | 本实例机器人显示名称及别名，逗号分隔；群聊只精确剥离这些名称，未配置时保留原文 |
-| `-bin` | `NEKOCODE_BIN` | `nekocode-tui` | nekocode CLI 可执行文件路径 |
-| `-workdir` | `WECOM_WORKDIR` | 进程当前目录 | 每群独立工作区的父目录，会话目录为 `<workdir>/<chatID>` |
-| `-shared-workdir` | `WECOM_SHARED_WORKDIR` | — | 所有群共用的已存在工作区；设置后忽略 `-workdir` 的按群划分 |
-| `-obs-addr` | `WECOM_OBS_ADDR` | `127.0.0.1:8766` | 观测面板监听地址；设为空则关闭面板 |
-| `-obs-token` | `WECOM_OBS_TOKEN` | — | 面板 Bearer token（可选，`/healthz` 免鉴权） |
-| `-stats-dir` | `WECOM_STATS_DIR` | `~/.wecom-bot` | 观测统计 SQLite 目录 |
-| — | `WECOM_DATA_DIR` | `~/.wecom-bot` | 数据目录（库与会话映射）；相对路径按 `$HOME` 解析 |
-| `-idle-timeout` | — | `10m` | 会话空闲多久后结束子进程；`0` 用默认值，负数表示不回收。下条消息会以 `--resume` 接着原会话 |
+「模板与角色 → Agent 角色」展示全局可见的角色。NekoDispatch 通过 NekoCode 的角色目录发现角色包，使用时交给 NekoCode 解析工具、技能和 MCP 依赖。
 
-## 观测面板
+| 角色来源 | 示例 | 在哪里可用 |
+| --- | --- | --- |
+| NekoCode 默认 Agent 和内置角色 | 默认 Agent、`builtin/coder`、`builtin/explore` | 普通对话和模板可选。Super Agent 的 `builtin/executor` 仅供 Super 委托执行。 |
+| 用户角色 | `~/.nekocode/roles/reviewer/role.yaml` | 运行服务的账户下，所有工作区都能选择 `user/reviewer`。 |
+| 项目角色 | `<项目>/.nekocode/roles/reviewer/role.yaml` | 只有绑定这个工作区的任务能选择 `project/reviewer`。项目角色随项目维护。 |
 
-本地只读面板，展示每个 headless 子进程的执行情况、token 消耗与当前上下文构成：
+在角色页点「新建角色」会创建用户角色包。「编辑角色 YAML」修改包本身，「编辑运行配置」设置 Dispatch 使用它时的补充指令、模型偏好和工具审批。删除未被引用的用户角色包时，原目录会移到 `~/.nekocode/removed-roles/`。如果界面里找不到预期角色，可以用运行服务的账户进入项目目录，执行 `nekocode-headless role list` 核对。
 
-```
-http://127.0.0.1:8766/
-```
+## 哪些入口可以发起任务
 
-- **概览**：活跃会话、所选时间段（默认近 3 小时）的轮次/失败、缓存命中率、输入/输出 token、P50/P95 耗时、token 堆叠图。
-- **会话**：每个 chatID 的子进程状态（运行/空闲/已退出）、模型、pid、轮次、上下文占用条。
-- **会话详情**：实时执行流水（工具、推理、阶段）、轮次明细、上下文分段（系统提示/工具定义/待办/Skills/Memory/归档/对话消息/剩余）、当前轮状态。
-- **轮次 / 事件**：近 7 天轮次表与生命周期事件。
-- **实时更新**：`/api/stream` SSE 每秒推送一次快照；历史数据来自 SQLite，daemon 重启不丢。
+| 入口 | 如何发起 | 结果在哪里 |
+| --- | --- | --- |
+| 管理后台 | 直接发消息、上传附件，或手动运行已保存的模板 | 在任务里续聊。手动多次运行同一模板时，历次执行归入同一任务，每次有独立对话。 |
+| 企业微信 | 在「连接管理」添加机器人，再到「触发规则」设置处理私聊、群内 @ 或两者 | 同一机器人的同一聊天延续原对话，最终回复发回企微。支持图片、语音转写，发送 `/file README.md` 可取回工作区文件。 |
+| 定时计划 | 选工作区，引用模板或直接填指令。一次性计划选本地日期和时间，周期计划经过一个完整间隔后首次自动运行 | 每次在计划的任务里单独保留对话。结果可留在后台，或发送给机器人已知的企微私聊。周期计划可用「立即执行」额外运行一次，后续排期照常。 |
+| Webhook | 在「连接管理」创建 Webhook，再为事件类型配置规则，例如收到 `release.published` 时生成发布摘要 | 同一来源按业务对象 `subject` 归入任务。规则可选择续聊或另开对话，调用方可查询结果或配置回调。 |
+| 外部工单 | 工单系统向 `POST /api/external/{来源ID}/executions` 提交工单号、事件 ID 和正文 | 同一工单继续原对话。调用方可轮询或接收回调，通知失败时可补发已保存的结果。 |
+| A2A | 其他 Agent 通过 Agent Card 发现 Dispatch，发送文本任务 | 调用方按任务 ID 查询状态和产物，用同一 `contextId` 续聊。后台也能查看执行过程。 |
 
-数据口径：**每轮 token 取 `result.nekocode_usage` 的 Turn\* 字段累加**；运行中的轮次要等 result 结算，
-面板会明确标注“完成后结算”而不是显示 0。上下文分段来自 NekoCode 的 `context.snapshot`
-（需要较新的 NekoCode；旧版本自动降级为仅显示用量）。
+触发规则可以选择已登记的自定义工作区，也可以让新任务使用自己的默认目录。自动生成的目录归原任务专用。修改规则的工作区只影响以后新建的任务。
 
-统计库无法打开时，面板继续显示实时会话与上下文；历史轮次和事件为空，`/healthz.storageError` 报告存储不可用。
+Webhook 的「测试与记录」可用样例预演会命中哪条规则、哪个任务，全程不调用模型。定时计划的「试跑」会真正调用模型和工具，按选定时间生成样稿，样稿只保存在后台。更多配置和请求示例见[触发源接入文档](docs/ACTIVATION_SOURCES.md)。
 
-其他端点：`/metrics`（Prometheus 文本）、`/healthz`、`/api/overview`、`/api/sessions`、
-`/api/sessions/{chatId}`、`/api/turns`、`/api/events`。会话流水包含工具参数摘要；轮次详情可按需读取 NekoCode 记录中的用户输入与模型回复。请按包含对话内容的面板配置访问权限。
+## 查看结果、复核和排查
 
-## 部署（Docker）
+- 在「任务」按来源或标签找到任务。打开对话可查看消息、附件和工具调用。自动执行的任务还提供「全部执行」，可逐次查看指令、结果、投递状态，以及录制中保留的输出文件版本。
+- 在已完成的执行结果上点「交给其他角色」，选一个接手角色，勾选要交接的文件版本并填写要求。平台在同一工作区新开对话，例如让审查角色复核刚生成的改动。
+- 「概览」展示所选时段的任务活动、Token 用量、耗时和待处理项。「轮次」查看一轮对话的输入与最终回复，「事件」查看进程启动、回收和异常。执行中断时可登记核实结论，通知失败时可单独补发。
+- 服务提供 `/healthz` 健康检查和 Prometheus 格式的 `/metrics`。查看协议帧、会话恢复、快照和统计口径，请参阅 [NekoCode 集成契约](docs/NEKOCODE_CONTRACT.md)。
 
-```bash
-# .env 文件
-WECOM_BOT_ID=xxx
-WECOM_BOT_SECRET=xxx
-WECOM_BOT_NAMES=皮卡丘
+## 配置与部署
 
-docker compose up -d
+新安装默认在 `~/.nekodispatch/` 保存配置和任务数据。已有 `~/.wecom-bot/` 的部署会继续使用原目录，也可以设置 `NEKODISPATCH_DATA_DIR` 明确指定。配置文件默认为数据目录下的 `config.json`，可用 `-config` 指定其他位置。手动编辑配置文件后重启服务。在面板保存的连接和规则会立即生效。
+
+仅使用本机后台时，可将以下内容保存为 `config.json`。企微配置字段见[完整示例](config.example.json)。
+
+```json
+{
+  "dashboard": { "listen": "127.0.0.1:8766", "allow_writes": true },
+  "channels": []
+}
 ```
 
-每个进程连接一个 BotID。接入不同机器人时，为各实例分别设置 `WECOM_BOT_NAMES`，无需修改代码。名称不带 `@`，支持含空格的名称和别名，例如 `WECOM_BOT_NAMES="皮卡丘,Pikachu Bot"`。识别区分大小写，不会删除未知的 `@同事`；代码、URL 和邮箱保持原样。带点的名称若紧贴正文、形成邮箱格式，也会保留；使用空白分隔即可明确表示提及。`/file` 路径末尾若为空白分隔的已配置 `@名称`，按路由提及处理；直接连在文件名后的 `@名称` 保留。
+| 配置项 | 用途 |
+| --- | --- |
+| `dashboard.listen`、`dashboard.token`、`dashboard.allow_writes` | 默认监听 `127.0.0.1:8766`，后台只读。开启写入后可以操作任务及项目文件。非回环地址开启写入必须设置面板令牌。 |
+| `runtime.binary` | 指定 NekoCode 可执行文件。模型、凭证和角色使用运行服务账户的 NekoCode 配置。 |
+| `runtime.workdir`、`runtime.shared_workdir` | 前者指定各任务专属目录的父目录，后者为未单独绑定的手动、企微和定时任务指定共享目录。 |
+| `runtime.idle_timeout`、`runtime.max_concurrent_executions` | 默认空闲 10 分钟回收子进程，下次发言恢复会话。持久化队列默认最多同时执行 4 项，同一对话内依次执行。 |
+| `channels` | 每项配置一个企微、Webhook、外部工单或 A2A 来源。HTTP 来源分别使用独立令牌。 |
 
-首次启动时 entrypoint 会从挂载的 NekoCode 源码（`/opt/NekoCode`）自动构建 `nekocode-tui`。容器内保留 Go 工具链正是为此。
+配置文件中的相对路径以配置文件所在目录为基准。平台环境变量使用 `NEKODISPATCH_*`，兼容旧的 `WECOM_*`。企微凭证仍可用 `WECOM_BOT_ID` 和 `WECOM_BOT_SECRET`。加载配置文件后，机器人列表以 `channels` 为准。单机器人升级为多机器人时，如有尚未归属 Bot ID 的历史任务，用顶层 `legacy_bot_id` 指明原机器人。备份时一并保存数据目录、工作区，以及运行账户的 NekoCode 配置和会话目录。
 
-docker-compose 挂载：
+### Docker Compose
 
-- `../NekoCode:/opt/NekoCode:ro` — NekoCode 源码，用于构建 CLI
-- `./workspace:/app/workspace` — 工作区持久化目录
-- `./data:/app/data` — 会话映射与观测统计（SQLite），重启后保留历史；容器设置 `WECOM_DATA_DIR=/app/data`
-- `./data/nekocode-sessions:/root/.nekocode/sessions` — NekoCode 会话快照和 run 记录，容器重建后仍可恢复会话及重建统计
+仓库提供的 Compose 文件把宿主机的 `../NekoCode` 挂载到容器，首次启动时从源码构建 NekoCode。先让容器内的运行账户能够读取模型配置、凭证和所需角色，例如将相应文件挂载到 `/root/.nekocode/` 下。
 
-面板通过 `127.0.0.1:8766:8766` 映射到宿主机，默认只绑定本机。需要在内网其他机器访问时，
-设置 `WECOM_OBS_TOKEN` 并自行调整端口绑定。浏览器首次访问会跳转到登录页，输入 Token 后通过 HttpOnly、SameSite Cookie 登录，有效期 12 小时；API 仍支持 `Authorization: Bearer <token>`。远程访问建议通过 HTTPS 或 SSH 转发，HTTPS 下 Cookie 自动启用 Secure。
+将 Dispatch 配置放在宿主机 `./data/config.json`。容器内的 `dashboard.listen` 应设为 `0.0.0.0:8766`，开启写入时同时设置 `dashboard.token`。Compose 默认只将端口发布到宿主机的回环地址。
 
-## 安装
-
-一键安装最新 Release 的二进制（自动识别平台并校验 SHA256）：
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/lznauy/wecom-bot/main/install.sh | sh
-# 指定版本
-curl -fsSL https://raw.githubusercontent.com/lznauy/wecom-bot/main/install.sh | sh -s v0.1.0
-# 自定义安装目录
-INSTALL_DIR=~/.local/bin curl -fsSL https://raw.githubusercontent.com/lznauy/wecom-bot/main/install.sh | sh
+```sh
+docker compose up -d --build
+docker compose logs -f
 ```
 
-## 本地运行
+平台数据、工作区、NekoCode 会话和图片分别挂载到宿主机。沿用原 Docker 工作区时，将 `runtime.workdir` 设为 `/app/workspace`。挂载目录和端口见 [docker-compose.yml](docker-compose.yml)。
 
-```bash
-go build -o wecom-bot .
-# 不设 -workdir 时，进程当前目录即工作区
-./wecom-bot -bot-id xxx -secret xxx -bin /path/to/nekocode-tui
+### 通过 A2A 派单
+
+**接收其他 Agent 的任务。** 在 `channels` 数组添加以下来源，替换令牌并重启。每个部署发布一张 Agent Card。`public_url` 填调用方可访问的地址。可选的 `definition_id` 和 `workspace_id` 分别绑定模板和工作区。
+
+```json
+{
+  "type": "a2a",
+  "id": "review-desk",
+  "token": "替换为独立的随机令牌",
+  "public_url": "http://127.0.0.1:8766/a2a",
+  "approve_tools": []
+}
 ```
 
-## 工作区说明
+调用方将同一令牌放入环境变量 `DISPATCH_A2A_TOKEN`，即可发现 Agent 并提交请求。
 
-| 模式 | 配置 | 行为 |
-|---|---|---|
-| 按群隔离（默认） | `-workdir <父目录>` | 每群一个子目录 `<父目录>/<chatID>/`，群间文件互不影响。chatID 子目录由 daemon 首次建会话时自动创建 |
-| 共享工作区 | `-shared-workdir <目录>` | 所有会话直接在该目录启动，共享同一批文档（一个群改动其他群立即可见；对话上下文仍按群隔离） |
-| 不设置 | — | 进程当前目录作为工作区（所有群共用） |
-
-### 文件发送命令
-
-在群聊或私聊中发送（群聊可带 @机器人 前缀）：
-
-```
-/file                    # 不带参数：回复当前工作目录路径
-/file README.md          # 工作区根目录下的文件
-/file docs/报告.docx      # 子目录文件
+```sh
+curl http://127.0.0.1:8766/.well-known/agent-card.json
+curl http://127.0.0.1:8766/a2a/message:send \
+  -H "Authorization: Bearer $DISPATCH_A2A_TOKEN" \
+  -H 'A2A-Version: 1.0' -H 'Content-Type: application/a2a+json' \
+  -d '{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"review-1","parts":[{"text":"总结本周变更"}]}}'
 ```
 
-- 路径相对于会话工作目录；绝对路径也支持，但必须在工作区内
-- 仅允许工作区内的文件，越界路径（含 `../`）会被拒绝
-- 命令必须位于消息开头（@ 前缀剥离后），避免普通对话误触发
-- 走企业微信分片上传协议（`aibot_upload_media_init/chunk/finish`，单分片 512KB，最多 100 片）
+使用同一令牌请求 `GET /a2a/tasks/{id}`，完成后读取 `artifacts[].parts[].text`。排队中的任务可通过 `POST /a2a/tasks/{id}:cancel` 撤销。目前入站支持 A2A 1.0 HTTP+JSON 文本消息和轮询。
 
-## 日志排查
+**让本机 NekoCode 向其他 Agent 派单。** 在运行账户的 `~/.nekocode/.a2a.json` 登记对端地址和令牌环境变量，然后新开默认角色的 Standard 对话，即可要求它把工作交给 `reviewer`。
 
-daemon 输出完整消息生命周期日志（`docker logs` 可见）：
-
-```
-[router] message: chat=wrkXXX from=zhang text="帮我看看README"   ← 收到消息
-[router] session created: wrkXXX (total 1)                       ← 建会话
-[router] delivered result to wrkXXX (1234 bytes)                 ← 回复发成功
+```json
+{
+  "agents": {
+    "reviewer": { "base_url": "http://127.0.0.1:8766", "bearer_token_env": "DISPATCH_A2A_TOKEN" }
+  }
+}
 ```
 
-失败场景：会话创建失败、resume 失败回退、消息转发失败、群投递失败、文件上传/发送失败、连接断开重连、子进程退出，均有对应 `[router]` 日志；nekocode 子进程自身 stderr 直通 daemon 输出。
+### 接入外部工单
 
-## 退出行为
+在 `channels` 中添加 `external` 来源后重启。如果业务系统需要接收完成通知，可额外设置 `callback_url` 和 `callback_token`。
 
-- 收到 SIGINT/SIGTERM 后取消 context，活跃 nekocode 子进程被终止，2s 清理等待后退出
-- 同一 BotID 被其他客户端连接接管时，进程直接退出（重连无意义）
+```json
+{ "type": "external", "id": "helpdesk", "token": "替换为工单系统专用的随机令牌", "approve_tools": [] }
+```
+
+```sh
+curl -i http://127.0.0.1:8766/api/external/helpdesk/executions \
+  -H "Authorization: Bearer $HELPDESK_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"ticket_id":"OPS-42","event_id":"OPS-42-open","text":"整理这个工单的复现条件"}'
+```
+
+`HELPDESK_TOKEN` 填该来源的令牌。首次受理返回 `202`，携带同一令牌访问响应中的 `Location` 即可查询。原样重投同一事件会返回原执行。同一工单要追加消息，保留 `ticket_id`，换一个新的 `event_id`。

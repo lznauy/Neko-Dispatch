@@ -1,8 +1,8 @@
 package router
 
 import (
-	"wecom-bot/obs"
-	"wecom-bot/session"
+	"nekodispatch/obs"
+	"nekodispatch/session"
 )
 
 // chatObserver binds one session's observation callbacks to its chat identity
@@ -41,7 +41,11 @@ func (o *chatObserver) SessionStarted(pid int, resumed bool) {
 func (o *chatObserver) SessionID(id string, init map[string]any) {
 	model, _ := init["model"].(string)
 	if o.store != nil {
-		o.store.UpsertSession(o.chatID, id, model)
+		o.r.mu.Lock()
+		defer o.r.mu.Unlock()
+		if current := o.r.sessions[o.chatID]; current != nil && current.sess.Stats() == o.stats {
+			o.store.UpsertSession(o.chatID, id, model)
+		}
 	}
 }
 

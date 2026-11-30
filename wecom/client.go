@@ -34,9 +34,11 @@ const (
 	cmdUploadChunk  = "aibot_upload_media_chunk"
 	cmdUploadFinish = "aibot_upload_media_finish"
 
-	maxTextBytes  = 20480
-	chunkSize     = 512 * 1024 // 单分片 512KB（Base64 编码前）
-	maxChunks     = 100        // 最多 100 片，即文件上限约 50MB
+	maxTextBytes = 20480
+	chunkSize    = 512 * 1024 // 单分片 512KB（Base64 编码前）
+	maxChunks    = 100        // 最多 100 片，即文件上限约 50MB
+	// MaxMediaBytes is the maximum payload accepted by a chunked media upload.
+	MaxMediaBytes = maxChunks * chunkSize
 	writeTimeout  = 10 * time.Second
 	uploadTimeout = 30 * time.Second // 单个上传请求（大分片）的 ack 等待
 )
@@ -88,7 +90,7 @@ type Message struct {
 	// 文件是 AES-256-CBC 加密的（IV 取解码后密钥前 16 字节，PKCS#7
 	// 按 32 字节对齐填充），下载后必须解密才能得到原始图片。
 	ImageAESKey string
-	// EventType 非空表示这是一条事件而非聊天消息（如进群/退群通知）。
+	// EventType 非空表示这是一条事件（如用户首次进入单聊）。
 	EventType string
 	// Raw 保留事件原始 body，供上层解析扩展字段。
 	Raw json.RawMessage
@@ -134,6 +136,9 @@ func New(botID, secret string) *Client {
 	return &Client{botID: botID, secret: secret, wsURL: DefaultWSURL, wait: make(map[string]chan wsFrame)}
 }
 
+// SetSecret updates the credential for the next connection.
+func (c *Client) SetSecret(secret string) { c.mu.Lock(); c.secret = secret; c.mu.Unlock() }
+
 // Serve 阻塞运行一次完整的 WebSocket 会话（认证 → 收发 → 连接结束）。
 // onReady 在认证成功后回调一次；onMessage 在每条消息/事件到达时回调，
 // reqID 是回调帧的 request id，用于被动回复（ReplyText）。
@@ -156,11 +161,14 @@ func (c *Client) Serve(ctx context.Context, onReady func(), onMessage func(ctx c
 		}
 	}()
 
+	c.mu.Lock()
+	secret := c.secret
+	c.mu.Unlock()
 	authID := requestID(cmdSubscribe)
 	if err := c.write(ctx, wsFrame{
 		Command: cmdSubscribe,
 		Headers: frameHeaders{RequestID: authID},
-		Body:    mustJSON(map[string]string{"bot_id": c.botID, "secret": c.secret}),
+		Body:    mustJSON(map[string]string{"bot_id": c.botID, "secret": secret}),
 	}); err != nil {
 		return err
 	}
@@ -196,7 +204,7 @@ func (c *Client) Serve(ctx context.Context, onReady func(), onMessage func(ctx c
 		default:
 			if incoming.Headers.RequestID == authID {
 				if incoming.ErrCode == nil || *incoming.ErrCode != 0 {
-					return fmt.Errorf("wecom authentication failed: %s (code %s)", incoming.ErrorMsg, errorCode(incoming.ErrCode))
+					return fmt.Errorf("wecom authentication failed (code %s)", errorCode(incoming.ErrCode))
 				}
 				if !authenticated {
 					authenticated = true
@@ -350,6 +358,23 @@ func (c *Client) ReplyText(ctx context.Context, reqID, text string) error {
 	}
 	return c.write(ctx, wsFrame{Command: cmdRespond, Headers: frameHeaders{RequestID: reqID}, Body: mustJSON(body)})
 }
+
+// SendReport preserves the full saved result, using a file when it exceeds a single message.
+func (c *Client) SendReport(ctx context.Context, user, body string) error {
+	if strings.TrimSpace(body) == "" {
+		return errors.New("结果正文为空")
+	}
+	if len(body) <= maxTextBytes {
+		return c.SendMarkdown(ctx, user, body)
+	}
+	media, err := c.UploadMedia(ctx, "file", "report.md", []byte(body))
+	if err != nil {
+		return err
+	}
+	return c.SendFile(ctx, user, media)
+}
+
+var ErrNotConnected = errors.New("wecom websocket is not authenticated")
 
 // SendMarkdown 主动向指定会话（群 ChatID 或用户 UserID）发送 markdown 消息，等待 ack。
 func (c *Client) SendMarkdown(ctx context.Context, chatID, text string) error {
@@ -538,7 +563,7 @@ func (c *Client) writeRequest(ctx context.Context, frame wsFrame, ack chan wsFra
 	}
 	if c.conn == nil || !c.ready {
 		c.mu.Unlock()
-		return errors.New("wecom websocket is not authenticated")
+		return ErrNotConnected
 	}
 	c.wait[frame.Headers.RequestID] = ack
 	deadline := time.Now().Add(writeTimeout)

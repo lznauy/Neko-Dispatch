@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 func newTestStore(t *testing.T) (*Store, *Live) {
@@ -235,8 +235,10 @@ func TestHandleTurnDetail(t *testing.T) {
 	t.Cleanup(func() { store.Close() })
 	os.MkdirAll(filepath.Join(root, "20261018T100000-111111111", "runs", "run_1"), 0o755)
 	body := `{"type":"run_started","run_id":"run_1","time":"2026-10-18T10:00:00+08:00"}` + "\n" +
+		`{"type":"input_accepted","run_id":"run_2","payload":{"content":"另一轮问题"}}` + "\n" +
 		`{"type":"input_accepted","run_id":"run_1","time":"2026-10-18T10:00:01+08:00","payload":{"content":"你好"}}` + "\n" +
 		`{"type":"assistant_message","run_id":"run_1","time":"2026-10-18T10:00:03+08:00","payload":{"content":"你好，喵。"}}` + "\n" +
+		`{"type":"assistant_message","run_id":"run_1","session_id":"another-session","payload":{"content":"另一段对话的回复"}}` + "\n" +
 		`{"type":"run_done","run_id":"run_1","time":"2026-10-18T10:00:03+08:00"}` + "\n"
 	if err := os.WriteFile(filepath.Join(root, "20261018T100000-111111111", "runs", "run_1", "events.jsonl"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
@@ -267,6 +269,17 @@ func TestHandleTurnDetail(t *testing.T) {
 	}
 	if payload.Turn.RunID != "run_1" || payload.Turn.ChatID != "chat-a" {
 		t.Fatalf("turn = %+v", payload.Turn)
+	}
+}
+
+func TestLegacyRecordingIdentity(t *testing.T) {
+	const batch = "20261017T152541-000000001Z"
+	const chat = "20261017T152541-199999999"
+	if !matchesRecording(batch, "run_1", chat, "run_1") || !matchesRecording(batch, "run_1", "", "") {
+		t.Fatal("old batch or unlabelled events were discarded")
+	}
+	if matchesRecording(chat, "run_1", "20261017T152541-199999998", "run_1") {
+		t.Fatal("mixed two contemporary sessions started in the same second")
 	}
 }
 

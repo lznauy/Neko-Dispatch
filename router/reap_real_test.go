@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 // Manual check against the installed binary: start a real session, mark it
@@ -43,7 +43,7 @@ func TestReapRealBinary(t *testing.T) {
 	if sess.PID() != 0 {
 		t.Fatal("subprocess still running after reap")
 	}
-	if got := r.loadSessionID("chat"); got != "sess-e2e" {
+	if got, err := r.loadSessionID("chat"); err != nil || got != "sess-e2e" {
 		t.Fatalf("mapping = %q, want preserved", got)
 	}
 	t.Logf("reaped pid %d, mapping preserved", pid)

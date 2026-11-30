@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"wecom-bot/obs"
-	"wecom-bot/session"
+	"nekodispatch/obs"
+	"nekodispatch/session"
 )
 
 func TestCloseWaitsForExitObservation(t *testing.T) {

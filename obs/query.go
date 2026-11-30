@@ -4,10 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"math"
 	"sort"
+	"strings"
 	"time"
 
-	"wecom-bot/session"
+	"nekodispatch/cards"
+	"nekodispatch/session"
 )
 
 // TurnView is one persisted turn as returned by the API.
@@ -34,19 +37,52 @@ type TurnView struct {
 
 // Overview is the dashboard landing payload.
 type Overview struct {
-	GeneratedAt  time.Time      `json:"generatedAt"`
-	ActiveTurns  int            `json:"activeTurns"`
-	LiveSessions int            `json:"liveSessions"`
-	Turns        int            `json:"turns"`
-	FailedTurns  int            `json:"failedTurns"`
-	Tokens       TokenBucket    `json:"tokens"`
-	CacheHitRate float64        `json:"cacheHitRate"`
-	P50MS        int64          `json:"p50Ms"`
-	P95MS        int64          `json:"p95Ms"`
-	AvgMS        int64          `json:"avgMs"`
-	ModelCounts  map[string]int `json:"modelCounts"`
-	Buckets      []Bucket       `json:"buckets"`
-	StopReasons  map[string]int `json:"stopReasons"`
+	From             time.Time             `json:"from"`
+	To               time.Time             `json:"to"`
+	GeneratedAt      time.Time             `json:"generatedAt"`
+	ActiveTurns      int                   `json:"activeTurns"`
+	LiveSessions     int                   `json:"liveSessions"`
+	Turns            int                   `json:"turns"`
+	FailedTurns      int                   `json:"failedTurns"`
+	Tokens           TokenBucket           `json:"tokens"`
+	CacheHitRate     float64               `json:"cacheHitRate"`
+	P50MS            int64                 `json:"p50Ms"`
+	P95MS            int64                 `json:"p95Ms"`
+	AvgMS            int64                 `json:"avgMs"`
+	ModelCounts      map[string]int        `json:"modelCounts"`
+	Buckets          []Bucket              `json:"buckets"`
+	PreviousUsage    *UsageRecord          `json:"previousUsage,omitempty"`
+	StopReasons      map[string]int        `json:"stopReasons"`
+	Tasks            []TaskUsage           `json:"tasks"`
+	Slowest          *OverviewTurn         `json:"slowest,omitempty"`
+	ToolCalls        int                   `json:"toolCalls"`
+	ToolErrors       int                   `json:"toolErrors"`
+	PendingTasks     []cards.PendingTask   `json:"pendingTasks,omitempty"`
+	FailedDeliveries []cards.DeliveryIssue `json:"failedDeliveries,omitempty"`
+	byRoute          map[string]TaskUsage
+}
+
+// TaskUsage combines all conversation routes belonging to the same task.
+type TaskUsage struct {
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Turns  int    `json:"turns"`
+	Tokens int    `json:"tokens"`
+}
+
+// OverviewTurn links a duration back to the recorded execution.
+type OverviewTurn struct {
+	ID         string `json:"id"`
+	Route      string `json:"route"`
+	DurationMS int64  `json:"durationMs"`
+}
+
+// UsageRecord is a lightweight link to a finished turn with reported tokens.
+type UsageRecord struct {
+	ID         string    `json:"id"`
+	FinishedAt time.Time `json:"finishedAt"`
+	Input      int       `json:"input"`
+	Output     int       `json:"output"`
 }
 
 // TokenBucket are summed token counts over the queried range.
@@ -73,7 +109,7 @@ type Bucket struct {
 // Sessions returns every persisted session row, newest activity first.
 func (s *Store) Sessions(ctx context.Context) ([]SessionRow, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT chat_id, session_id, created_at, last_seen, turns, failed,
-		tokens_in, tokens_out, model FROM sessions ORDER BY last_seen DESC LIMIT 500`)
+		tokens_in, tokens_out, model FROM sessions ORDER BY last_seen DESC, chat_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -95,24 +131,27 @@ func (s *Store) Sessions(ctx context.Context) ([]SessionRow, error) {
 
 // SessionRow is the persisted per-chat aggregate.
 type SessionRow struct {
-	ChatID    string    `json:"chatId"`
-	SessionID string    `json:"sessionId,omitempty"`
-	Model     string    `json:"model,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
-	LastSeen  time.Time `json:"lastSeen"`
-	Turns     int       `json:"turns"`
-	Failed    int       `json:"failed"`
-	TokensIn  int       `json:"tokensIn"`
-	TokensOut int       `json:"tokensOut"`
+	Card          *cards.Card               `json:"card,omitempty"`
+	SnapshotState session.SnapshotFileState `json:"snapshotState,omitempty"`
+	ChatID        string                    `json:"chatId"`
+	SessionID     string                    `json:"sessionId,omitempty"`
+	Model         string                    `json:"model,omitempty"`
+	CreatedAt     time.Time                 `json:"createdAt"`
+	LastSeen      time.Time                 `json:"lastSeen"`
+	Turns         int                       `json:"turns"`
+	Failed        int                       `json:"failed"`
+	TokensIn      int                       `json:"tokensIn"`
+	TokensOut     int                       `json:"tokensOut"`
 }
 
 // TurnQuery filters persisted turns.
 type TurnQuery struct {
-	ChatID string
-	From   time.Time
-	To     time.Time
-	Limit  int
-	Offset int
+	FailedOnly bool
+	ChatID     string
+	From       time.Time
+	To         time.Time
+	Limit      int
+	Offset     int
 }
 
 // Turns returns turns matching the query, newest first.
@@ -130,7 +169,7 @@ func (s *Store) Turns(ctx context.Context, q TurnQuery) ([]TurnView, int, error)
 	rows, err := s.db.QueryContext(ctx, `SELECT turn_id, chat_id, session_id, run_id, model, started_at, finished_at,
 		duration_ms, step_count, stop_reason, is_error, error, tool_calls, tool_errors,
 		in_tokens, cached, new_tokens, out_tokens, reasoning, ctx_tokens, activities
-		FROM turns`+where+` ORDER BY finished_at DESC LIMIT ? OFFSET ?`, args...)
+		FROM turns`+where+` ORDER BY finished_at DESC, id DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -187,39 +226,36 @@ func (s *Store) Turn(ctx context.Context, id string) (TurnView, bool, error) {
 }
 
 func (q TurnQuery) where() (string, []any) {
-	where := ""
-	args := []any{}
+	var conditions []string
+	var args []any
 	if q.ChatID != "" {
-		where += " WHERE chat_id = ?"
+		conditions = append(conditions, "chat_id = ?")
 		args = append(args, q.ChatID)
 	}
 	if !q.From.IsZero() {
-		if where == "" {
-			where = " WHERE"
-		} else {
-			where += " AND"
-		}
-		where += " finished_at >= ?"
+		conditions = append(conditions, "finished_at >= ?")
 		args = append(args, q.From.UnixMilli())
 	}
 	if !q.To.IsZero() {
-		if where == "" {
-			where = " WHERE"
-		} else {
-			where += " AND"
-		}
-		where += " finished_at <= ?"
+		conditions = append(conditions, "finished_at <= ?")
 		args = append(args, q.To.UnixMilli())
 	}
-	return where, args
+	if q.FailedOnly {
+		conditions = append(conditions, "is_error != 0")
+	}
+	if len(conditions) == 0 {
+		return "", nil
+	}
+	return " WHERE " + strings.Join(conditions, " AND "), args
 }
 
-// Overview aggregates turns in [from, to] into KPI cards and hourly buckets.
+// Overview aggregates completed turns in [from, to) into metrics and time buckets.
 func (s *Store) Overview(ctx context.Context, from, to time.Time, buckets int) (Overview, error) {
 	if buckets <= 0 {
 		buckets = 24
 	}
 	out := Overview{
+		From: from, To: to, byRoute: make(map[string]TaskUsage),
 		GeneratedAt: time.Now(),
 		ModelCounts: map[string]int{},
 		StopReasons: map[string]int{},
@@ -237,9 +273,9 @@ func (s *Store) Overview(ctx context.Context, from, to time.Time, buckets int) (
 		out.Buckets[i].Start = from.Add(time.Duration(i) * width)
 	}
 
-	rows, err := s.db.QueryContext(ctx, `SELECT chat_id, model, finished_at, duration_ms, stop_reason,
-		is_error, in_tokens, cached, new_tokens, out_tokens, reasoning
-		FROM turns WHERE finished_at >= ? AND finished_at <= ? ORDER BY finished_at`,
+	rows, err := s.db.QueryContext(ctx, `SELECT turn_id, chat_id, model, finished_at, duration_ms, stop_reason,
+		is_error, in_tokens, cached, new_tokens, out_tokens, reasoning, tool_calls, tool_errors
+		FROM turns WHERE finished_at >= ? AND finished_at < ? ORDER BY finished_at, id`,
 		from.UnixMilli(), to.UnixMilli())
 	if err != nil {
 		return out, err
@@ -249,15 +285,24 @@ func (s *Store) Overview(ctx context.Context, from, to time.Time, buckets int) (
 	var durations []int64
 	var durationSum int64
 	for rows.Next() {
-		var chatID, model, stop string
+		var turnID, chatID, model, stop string
 		var finished, dur int64
 		var isError int
-		var input, cached, fresh, output, reasoning int
-		if err := rows.Scan(&chatID, &model, &finished, &dur, &stop, &isError,
-			&input, &cached, &fresh, &output, &reasoning); err != nil {
+		var input, cached, fresh, output, reasoning, toolCalls, toolErrors int
+		if err := rows.Scan(&turnID, &chatID, &model, &finished, &dur, &stop, &isError,
+			&input, &cached, &fresh, &output, &reasoning, &toolCalls, &toolErrors); err != nil {
 			return out, err
 		}
 		out.Turns++
+		task := out.byRoute[chatID]
+		task.Turns++
+		task.Tokens += input + output
+		out.byRoute[chatID] = task
+		out.ToolCalls += toolCalls
+		out.ToolErrors += toolErrors
+		if out.Slowest == nil || dur >= out.Slowest.DurationMS {
+			out.Slowest = &OverviewTurn{ID: turnID, Route: chatID, DurationMS: dur}
+		}
 		if isError != 0 {
 			out.FailedTurns++
 		}
@@ -294,6 +339,22 @@ func (s *Store) Overview(ctx context.Context, from, to time.Time, buckets int) (
 	if err := rows.Err(); err != nil {
 		return out, err
 	}
+	if out.Tokens.Input == 0 && out.Tokens.Output == 0 {
+		var prev UsageRecord
+		var finished int64
+		err := s.db.QueryRowContext(ctx, `SELECT turn_id, finished_at, in_tokens, out_tokens
+			FROM turns WHERE finished_at < ? AND (in_tokens > 0 OR out_tokens > 0)
+			ORDER BY finished_at DESC, id DESC LIMIT 1`, from.UnixMilli()).
+			Scan(&prev.ID, &finished, &prev.Input, &prev.Output)
+		switch err {
+		case nil:
+			prev.FinishedAt = time.UnixMilli(finished)
+			out.PreviousUsage = &prev
+		case sql.ErrNoRows:
+		default:
+			return out, err
+		}
+	}
 	out.Tokens.Total = out.Tokens.Input + out.Tokens.Output
 	if cacheable := out.Tokens.Cached + out.Tokens.New; cacheable > 0 {
 		out.CacheHitRate = float64(out.Tokens.Cached) / float64(cacheable)
@@ -324,16 +385,17 @@ func percentile(sorted []int64, p float64) int64 {
 	if len(sorted) == 0 {
 		return 0
 	}
-	idx := int(float64(len(sorted)-1) * p)
-	return sorted[idx]
+	rank := float64(len(sorted)-1) * p
+	lower, upper := int(math.Floor(rank)), int(math.Ceil(rank))
+	return sorted[lower] + int64(math.Round(float64(sorted[upper]-sorted[lower])*(rank-float64(lower))))
 }
 
 // Events returns the newest lifecycle events.
 func (s *Store) Events(ctx context.Context, limit int) ([]EventRecord, error) {
-	if limit <= 0 || limit > 500 {
+	if limit <= 0 || limit > maxEvents {
 		limit = 100
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT at, kind, chat_id, detail FROM events ORDER BY at DESC LIMIT ?`, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT at, kind, chat_id, detail FROM events ORDER BY at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -383,18 +445,31 @@ func (s *Store) SessionDetail(ctx context.Context, chatID string, turnLimit int)
 
 // SessionDetail is the per-chat dashboard payload.
 type SessionDetail struct {
-	ChatID    string            `json:"chatId"`
-	SessionID string            `json:"sessionId,omitempty"`
-	Model     string            `json:"model,omitempty"`
-	CreatedAt time.Time         `json:"createdAt,omitempty"`
-	LastSeen  time.Time         `json:"lastSeen,omitempty"`
-	Turns     int               `json:"turns"`
-	Failed    int               `json:"failed"`
-	TokensIn  int               `json:"tokensIn"`
-	TokensOut int               `json:"tokensOut"`
-	Live      *session.Snapshot `json:"live,omitempty"`
-	TurnTotal int               `json:"turnTotal"`
-	TurnsList []TurnView        `json:"turnsList"`
+	WorkspacePath         string                    `json:"workspacePath,omitempty"`
+	ModelPreference       string                    `json:"modelPreference,omitempty"`
+	RoleSelectionEnabled  bool                      `json:"roleSelectionEnabled,omitempty"`
+	ModelSelectionEnabled bool                      `json:"modelSelectionEnabled,omitempty"`
+	CardWriteHint         string                    `json:"cardWriteHint,omitempty"`
+	ExternalEnabled       bool                      `json:"externalEnabled,omitempty"`
+	PendingExecutions     int                       `json:"pendingExecutions,omitempty"`
+	Executions            []cards.ExecutionResult   `json:"executions,omitempty"`
+	Conversations         []cards.Conversation      `json:"conversations,omitempty"`
+	Card                  *cards.Card               `json:"card,omitempty"`
+	CardManagement        bool                      `json:"cardManagement,omitempty"`
+	ChatEnabled           bool                      `json:"chatEnabled"`
+	SnapshotState         session.SnapshotFileState `json:"snapshotState,omitempty"`
+	ChatID                string                    `json:"chatId"`
+	SessionID             string                    `json:"sessionId,omitempty"`
+	Model                 string                    `json:"model,omitempty"`
+	CreatedAt             time.Time                 `json:"createdAt,omitempty"`
+	LastSeen              time.Time                 `json:"lastSeen,omitempty"`
+	Turns                 int                       `json:"turns"`
+	Failed                int                       `json:"failed"`
+	TokensIn              int                       `json:"tokensIn"`
+	TokensOut             int                       `json:"tokensOut"`
+	Live                  *session.Snapshot         `json:"live,omitempty"`
+	TurnTotal             int                       `json:"turnTotal"`
+	TurnsList             []TurnView                `json:"turnsList"`
 }
 
 func max(a, b int) int {

@@ -76,3 +76,27 @@ func TestBrowserAuthentication(t *testing.T) {
 		t.Fatal("cross-origin login accepted")
 	}
 }
+
+func TestLocalDashboardAccess(t *testing.T) {
+	s := NewServer(nil, NewLive(), nil, "", "", nil)
+	s.localOnly = true
+	h := s.auth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	for _, tc := range []struct {
+		path, host, peer string
+		want             int
+	}{
+		{"/login", "127.0.0.1:8766", "127.0.0.1:1234", 303},
+		{"/", "localhost:8766", "127.0.0.1:1234", 204},
+		{"/api/sessions", "[::1]:8766", "[::1]:1234", 204},
+		{"/api/sessions", "elsewhere.test:8766", "127.0.0.1:1234", 403},
+		{"/api/sessions", "localhost:8766", "192.0.2.1:1234", 403},
+	} {
+		r := httptest.NewRequest("GET", tc.path, nil)
+		r.Host, r.RemoteAddr = tc.host, tc.peer
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != tc.want || (w.Code == 303 && w.Header().Get("Location") != "/") {
+			t.Errorf("%s %s from %s: %d", tc.host, tc.path, tc.peer, w.Code)
+		}
+	}
+}

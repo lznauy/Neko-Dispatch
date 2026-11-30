@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 // Pruning must also rebuild the per-session counters, otherwise they keep
@@ -97,4 +97,50 @@ func TestPruneZerosFullyPrunedSession(t *testing.T) {
 	if detail.Turns != 0 || detail.TokensIn != 0 || detail.TokensOut != 0 {
 		t.Fatalf("pruned session still has counters: %+v", detail)
 	}
+}
+
+func TestEventRetentionOnOpenAndWrite(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	legacy, err := OpenStore(ctx, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Old versions can have more than the cap, even at the same timestamp.
+	_, err = legacy.db.Exec(`WITH RECURSIVE seq(n) AS (
+		VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<503
+	) INSERT INTO events(at,kind,detail) SELECT 1000,'old',n FROM seq`)
+	legacy.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := OpenStore(ctx, dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	check := func(first, last string) {
+		t.Helper()
+		var count int
+		if err := store.db.QueryRow("SELECT COUNT(*) FROM events").Scan(&count); err != nil || count != 500 {
+			t.Fatalf("stored %d events, want 500: %v", count, err)
+		}
+		events, err := store.Events(ctx, 500)
+		if err != nil || len(events) != 500 {
+			t.Fatalf("read %d events: %v", len(events), err)
+		}
+		if events[0].Detail != first || events[499].Detail != last {
+			t.Fatalf("newest/oldest = %q/%q; want %q/%q", events[0].Detail, events[499].Detail, first, last)
+		}
+	}
+	check("503", "4")
+	store.EnqueueEvent("new", "other-chat", "newest")
+	store.enqueue(writeOp{event: &EventRecord{At: time.UnixMilli(999), Kind: "late"}})
+	if err := store.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if msg := store.LastError(); msg != "" {
+		t.Fatal(msg)
+	}
+	check("newest", "5")
 }

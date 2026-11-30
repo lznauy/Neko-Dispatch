@@ -1,11 +1,11 @@
 #!/bin/sh
-# wecom-bot 安装脚本：从 GitHub Releases 下载最新（或指定）版本并安装。
+# nekodispatch 安装脚本：从 GitHub Releases 下载最新（或指定）版本并安装。
 # 用法：
 #   curl -fsSL https://raw.githubusercontent.com/lznauy/wecom-bot/main/install.sh | sh
 #   或下载后执行：./install.sh [版本号，如 v0.1.0]
 set -e
 
-REPO="lznauy/wecom-bot"
+REPO="${NEKODISPATCH_REPO:-lznauy/wecom-bot}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
 # 网络受限（GitHub 下载 403/超时）时可指定加速前缀，例如：
 #   GH_PROXY=https://gh-proxy.com sh install.sh
@@ -20,7 +20,7 @@ fetch() {
         echo "  URL: ${GH_PROXY}${1}" >&2
         echo "  提示：网络访问 GitHub 受限时，可加加速前缀重试：" >&2
         echo "    GH_PROXY=<加速站前缀> sh install.sh" >&2
-        exit 1
+        return 1
     fi
 }
 
@@ -49,7 +49,7 @@ else
 fi
 
 if [ -n "$version" ]; then
-    echo "安装 wecom-bot $version ($os_name-$arch_name)"
+    echo "安装 nekodispatch $version ($os_name-$arch_name)"
     base_url="https://github.com/${REPO}/releases/download/${version}"
 else
     echo "无法获取版本号（API 限流或无网络访问 GitHub API），直接下载最新版 ($os_name-$arch_name)"
@@ -60,8 +60,12 @@ fi
 tmpdir="$(mktemp -d)"
 trap 'rm -rf "$tmpdir"' EXIT
 
-asset="wecom-bot-${os_name}-${arch_name}"
-fetch "${base_url}/${asset}" "$tmpdir/wecom-bot"
+asset="nekodispatch-${os_name}-${arch_name}"
+if ! fetch "${base_url}/${asset}" "$tmpdir/nekodispatch"; then
+    # Older tags published the same program under its original asset name.
+    asset="wecom-bot-${os_name}-${arch_name}"
+    fetch "${base_url}/${asset}" "$tmpdir/nekodispatch"
+fi
 
 if [ -n "$version" ]; then
     echo "校验 SHA256..."
@@ -73,9 +77,9 @@ if [ -n "$version" ]; then
             echo "警告：SHA256SUMS 中未找到对应条目，跳过校验"
         else
             if command -v sha256sum >/dev/null 2>&1; then
-                actual="$(sha256sum "$tmpdir/wecom-bot" | awk '{print $1}')"
+                actual="$(sha256sum "$tmpdir/nekodispatch" | awk '{print $1}')"
             else
-                actual="$(shasum -a 256 "$tmpdir/wecom-bot" | awk '{print $1}')"
+                actual="$(shasum -a 256 "$tmpdir/nekodispatch" | awk '{print $1}')"
             fi
             [ "$actual" = "$expected" ] || { echo "错误：校验和不匹配 (期望 $expected，实际 $actual)" >&2; exit 1; }
             echo "校验通过"
@@ -84,19 +88,18 @@ if [ -n "$version" ]; then
 fi
 
 # ---- 安装 ----
-chmod +x "$tmpdir/wecom-bot"
+chmod +x "$tmpdir/nekodispatch"
 if [ -w "$INSTALL_DIR" ] || mkdir -p "$INSTALL_DIR" 2>/dev/null && [ -w "$INSTALL_DIR" ]; then
-    mv "$tmpdir/wecom-bot" "$INSTALL_DIR/wecom-bot"
+    mv "$tmpdir/nekodispatch" "$INSTALL_DIR/nekodispatch"
+    ln -sfn nekodispatch "$INSTALL_DIR/wecom-bot"
 else
     echo "需要权限写入 $INSTALL_DIR，使用 sudo..."
-    sudo mv "$tmpdir/wecom-bot" "$INSTALL_DIR/wecom-bot"
+    sudo mv "$tmpdir/nekodispatch" "$INSTALL_DIR/nekodispatch"
+    sudo ln -sfn nekodispatch "$INSTALL_DIR/wecom-bot"
 fi
 
 echo
-echo "已安装: $INSTALL_DIR/wecom-bot"
-"$INSTALL_DIR/wecom-bot" -h 2>&1 | head -1 || true
+echo "已安装: $INSTALL_DIR/nekodispatch"
+"$INSTALL_DIR/nekodispatch" -h 2>&1 | head -1 || true
 echo
-echo "使用前请设置企业微信机器人凭证："
-echo "  export WECOM_BOT_ID=xxx"
-echo "  export WECOM_BOT_SECRET=xxx"
-echo "  wecom-bot"
+echo "启动管理后台：nekodispatch"

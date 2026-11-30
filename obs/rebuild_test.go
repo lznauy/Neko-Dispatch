@@ -286,6 +286,26 @@ func TestRebuildIncrementalSkipsOlderRuns(t *testing.T) {
 	}
 }
 
+func TestRebuildRecognizesRunsWithRepeatedSequenceAndDistinctUUIDs(t *testing.T) {
+	root := t.TempDir()
+	store := newStore(t)
+	owners := map[string]string{"sid": "chat"}
+	for _, id := range []string{"run_1_72796f96-204b-4876-a050-b4994bd75af3", "run_1_44bc7ba2-e3c7-4917-a0f3-9214cbd17fb8"} {
+		writeRun(t, root, "sid", id, []string{
+			`{"type":"run_started","time":"2026-10-18T10:00:00Z"}`,
+			`{"type":"run_done","time":"2026-10-18T10:00:01Z"}`,
+		})
+		result, err := RebuildTurns(t.Context(), store, root, owners)
+		if err != nil || result.Scanned != 1 || result.Restored != 1 {
+			t.Fatalf("new run %s: %+v, %v", id, result, err)
+		}
+	}
+	result, err := RebuildTurns(t.Context(), store, root, owners)
+	if err != nil || result.Full || result.Scanned != 0 {
+		t.Fatalf("incremental pass: %+v, %v", result, err)
+	}
+}
+
 // A full rescan is how a partially damaged database gets repaired.
 func TestRebuildForceFullRescans(t *testing.T) {
 	root := t.TempDir()
@@ -548,5 +568,22 @@ func TestRebuildKeepsSubMillisecondDuration(t *testing.T) {
 	}
 	if got := turns[0].Activities[0].DurationMS; got != 0 {
 		t.Fatalf("durationMs = %d, want 0 (measured, rounds down)", got)
+	}
+}
+
+func TestRebuildSkipsConflictedOwnerForLegacyBatch(t *testing.T) {
+	root := t.TempDir()
+	store := newStore(t)
+	const exact = "20261017T152541-123456789"
+	const legacy = "20261017T152541-000000001Z"
+	for _, id := range []string{exact, legacy} {
+		writeRun(t, root, id, "run_1", []string{
+			`{"type":"run_started","run_id":"run_1","time":"2026-10-17T15:25:41Z"}`,
+			`{"type":"run_done","run_id":"run_1","time":"2026-10-17T15:25:44Z"}`,
+		})
+	}
+	res, err := RebuildTurns(t.Context(), store, root, map[string]string{exact: "unique", "20261017T152541-999999999": ""})
+	if err != nil || res.Restored != 1 {
+		t.Fatalf("only the exact owner should be restored: %+v, %v", res, err)
 	}
 }

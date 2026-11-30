@@ -3,8 +3,8 @@ package router
 import (
 	"testing"
 
-	"wecom-bot/obs"
-	"wecom-bot/session"
+	"nekodispatch/obs"
+	"nekodispatch/session"
 )
 
 // A late callback from a replaced process must not evict the session that

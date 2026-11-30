@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 // runEvent is the subset of one line in a NekoCode run's events.jsonl that the
@@ -18,6 +18,7 @@ import (
 // narrow so unrelated event additions cannot break the restore.
 type runEvent struct {
 	Type    string          `json:"type"`
+	Session string          `json:"session_id"`
 	RunID   string          `json:"run_id"`
 	Time    time.Time       `json:"time"`
 	Payload json.RawMessage `json:"payload"`
@@ -83,8 +84,8 @@ type SyncResult struct {
 //     The watermark names the last run we folded in, so only newer runs are
 //     parsed.
 //
-// Run ids are globally increasing, which makes them a usable cursor; a repair
-// pass with an empty watermark forces a full rescan.
+// A run's numeric sequence can repeat after a restart. Only the full stored
+// session/run key identifies a turn; clearing the watermark forces a full rescan.
 //
 // The watermark alone is not enough to decide what to skip: a run can be
 // unfinished when it is first seen (a crash, or a turn still streaming) and only
@@ -135,9 +136,6 @@ func RebuildTurns(ctx context.Context, store *Store, baseDir string, sessionIDs 
 	byChat := make(map[string]string, len(sessionIDs))
 	byStamp := make(map[string]string, len(sessionIDs))
 	for key, chatID := range sessionIDs {
-		if chatID == "" {
-			continue
-		}
 		byChat[key] = chatID
 		stamp := sessionStamp(key)
 		if stamp == "" {
@@ -160,8 +158,8 @@ func RebuildTurns(ctx context.Context, store *Store, baseDir string, sessionIDs 
 		sessionID := sd.Name()
 		// The session directory is named after the session id, so ownership is
 		// an exact lookup.
-		chatID := byChat[sessionID]
-		if chatID == "" && isRecorderBatch(sessionID) {
+		chatID, exact := byChat[sessionID]
+		if !exact && isRecorderBatch(sessionID) {
 			// A recorder batch from before the layout moved: it was named after
 			// the moment the process started, not after the session, so only the
 			// UTC second can link it. Restricting the fallback to that name
@@ -192,7 +190,7 @@ func RebuildTurns(ctx context.Context, store *Store, baseDir string, sessionIDs 
 				continue
 			}
 			result.Scanned++
-			rec, ok := readRunRecord(filepath.Join(runsDir, runID, "events.jsonl"), sessionID, runID)
+			rec, ok := readRunRecord(baseDir, sessionID, runID)
 			if !ok {
 				continue
 			}
@@ -243,11 +241,26 @@ func isRecorderBatch(name string) bool {
 	return strings.HasSuffix(name, "Z")
 }
 
+// Older recordings may omit these IDs or use a separately generated batch
+// directory. The session and its batch share a timestamp to the second.
+func matchesRecording(sessionID, runID, eventSession, eventRun string) bool {
+	if eventRun != "" && eventRun != runID {
+		return false
+	}
+	if eventSession == "" || eventSession == sessionID {
+		return true
+	}
+	stamp := sessionStamp(sessionID)
+	return isRecorderBatch(sessionID) && stamp != "" && sessionStamp(eventSession) == stamp
+}
+
 // parseRunNumber extracts the numeric part of a run identifier, accepting
-// either a directory name ("run_1422") or a stored watermark ("1422"). Anything
-// else yields 0, which callers treat as "always scan".
+// a legacy run_1422, a current run_1422_<uuid>, or a bare stored watermark.
 func parseRunNumber(name string) int {
-	n, err := strconv.Atoi(strings.TrimPrefix(name, "run_"))
+	if seq, ok := strings.CutPrefix(name, "run_"); ok {
+		name, _, _ = strings.Cut(seq, "_")
+	}
+	n, err := strconv.Atoi(name)
 	if err != nil || n < 0 {
 		return 0
 	}
@@ -257,8 +270,8 @@ func parseRunNumber(name string) int {
 // readRunRecord folds one events.jsonl into a turn record. It reports false when
 // the file is missing or never reached a terminal state — an unfinished run has
 // no settled figures and would only skew the aggregate.
-func readRunRecord(path, sessionID, runID string) (session.TurnRecord, bool) {
-	f, err := os.Open(path)
+func readRunRecord(baseDir, sessionID, runID string) (session.TurnRecord, bool) {
+	f, err := openTurnRecording(baseDir, sessionID, runID)
 	if err != nil {
 		return session.TurnRecord{}, false
 	}
@@ -285,7 +298,7 @@ func readRunRecord(path, sessionID, runID string) (session.TurnRecord, bool) {
 		if json.Unmarshal(line, &ev) != nil {
 			continue
 		}
-		if ev.RunID != "" && ev.RunID != runID {
+		if !matchesRecording(sessionID, runID, ev.Session, ev.RunID) {
 			continue
 		}
 		if started.IsZero() && !ev.Time.IsZero() {

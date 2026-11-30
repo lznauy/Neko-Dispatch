@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 // fakeSession starts a long-lived shell process so the session has a real
@@ -164,7 +164,7 @@ func TestReapIdleKeepsSessionMapping(t *testing.T) {
 	if n := r.reapIdle(now); n != 1 {
 		t.Fatalf("reaped %d sessions, want 1", n)
 	}
-	if got := r.loadSessionID("chat"); got != "sess-123" {
+	if got, err := r.loadSessionID("chat"); err != nil || got != "sess-123" {
 		t.Fatalf("session mapping = %q, want it preserved for resume", got)
 	}
 }
@@ -172,9 +172,9 @@ func TestReapIdleKeepsSessionMapping(t *testing.T) {
 // Close stops the reaper loop and closes the remaining sessions.
 func TestCloseStopsReaper(t *testing.T) {
 	r := New(Options{IdleTimeout: time.Hour, IdleSweep: 10 * time.Millisecond}, nil)
-	r.StartIdleReaper()
 	sess := fakeSession(t)
 	r.sessions["chat"] = &entry{sess: sess, chatID: "chat", lastUsed: time.Now()}
+	r.StartIdleReaper()
 
 	r.Close()
 	if r.Count() != 0 {

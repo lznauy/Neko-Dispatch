@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"wecom-bot/obs"
-	"wecom-bot/session"
+	"nekodispatch/obs"
+	"nekodispatch/session"
 )
 
 // NekoCode deletes a session that never produced conversation history while
@@ -16,10 +16,9 @@ import (
 // normal state, not an exceptional one.
 func TestResumeTargetExists(t *testing.T) {
 	dir := t.TempDir()
-	r := New(Options{NekocodeSessionsDir: dir}, nil)
 	const id = "20261018T072408-126250336"
 
-	if r.resumeTargetExists(id) {
+	if session.CheckSnapshot(dir, id) != session.SnapshotMissing {
 		t.Fatal("missing snapshot reported as existing")
 	}
 	sessionDir := filepath.Join(dir, id)
@@ -29,17 +28,15 @@ func TestResumeTargetExists(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sessionDir, "session.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if !r.resumeTargetExists(id) {
+	if session.CheckSnapshot(dir, id) != session.SnapshotPresent {
 		t.Fatal("existing snapshot not detected")
 	}
-	if r.resumeTargetExists("../" + id) {
+	if session.CheckSnapshot(dir, "../"+id) != session.SnapshotInvalidID {
 		t.Fatal("path traversal accepted")
 	}
 }
 
-// A stale mapping must be dropped before spawning: passing it to --resume
-// makes the process exit immediately and the triggering message is lost.
-func TestSessionForDropsStaleResumeMapping(t *testing.T) {
+func TestSessionForPreservesMappingIfBinaryMissing(t *testing.T) {
 	r := New(Options{
 		Session:             session.Options{Bin: "/nonexistent/nekocode-test-bin"},
 		DataDir:             t.TempDir(),
@@ -54,15 +51,15 @@ func TestSessionForDropsStaleResumeMapping(t *testing.T) {
 	r.persistMu.Lock()
 	kept := r.readSessionMapLocked()["chat"]
 	r.persistMu.Unlock()
-	if kept != "" {
-		t.Fatalf("stale mapping kept: %q", kept)
+	if kept != id {
+		t.Fatalf("lost binding before an authoritative resume: %q", kept)
 	}
 }
 
 // A dead slot must not be reused: the next message has to start a fresh
 // subprocess, otherwise sends fail against a closed pipe before recovery.
 func TestSessionForReplacesDeadSlot(t *testing.T) {
-	r := New(Options{Session: session.Options{Bin: "/nonexistent/nekocode-test-bin"}}, nil)
+	r := New(Options{Session: session.Options{Bin: "/nonexistent/nekocode-test-bin"}, DataDir: t.TempDir()}, nil)
 	dead := session.New(session.Options{}, nil)
 	dead.Stats().Died(context.Canceled)
 	r.sessions["chat"] = &entry{sess: dead, chatID: "chat", lastUsed: time.Now()}

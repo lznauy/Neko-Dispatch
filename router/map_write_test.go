@@ -6,8 +6,8 @@ import (
 	"io"
 	"testing"
 
-	"wecom-bot/obs"
-	"wecom-bot/session"
+	"nekodispatch/obs"
+	"nekodispatch/session"
 )
 
 type failingMapFile struct {

@@ -63,8 +63,8 @@ func TestRejectedQueuedInputDoesNotCorruptRunningTurn(t *testing.T) {
 }
 
 func TestFinalRepliesDoNotWaitForObservation(t *testing.T) {
-	s := New(Options{}, nil)
-	s.stdin = discardWriter{}
+	s, pipe := newBufferedPipeSession(t)
+	requests := json.NewDecoder(pipe)
 	defer s.Close()
 	s.Stats().SetSession("s", map[string]any{"capabilities": []any{"observe.run"}})
 	var replies []string
@@ -80,14 +80,19 @@ func TestFinalRepliesDoNotWaitForObservation(t *testing.T) {
 		t.Fatalf("first reply delayed by observation: %v", replies)
 	}
 	s.Stats().Send("u2")
-	s.Stats().Started("run_2", "m", "thinking")
-	s.beginRunObservation(TurnRecord{RunID: "run_2", ResultText: "second"}, handler)
-	s.obsMu.Lock()
-	second := s.pendingRuns["run_2"]
-	first := s.pendingRuns["run_1"]
-	s.obsMu.Unlock()
-	s.applyObservedResponse(second.requestID, json.RawMessage(`{"run":{"id":"run_2"}}`))
-	s.applyObservedResponse(first.requestID, json.RawMessage(`{"run":{"id":"run_1"}}`))
+	// Host observation requests remain distinct even if the runtime repeats a run ID.
+	s.Stats().Started("run_1", "m", "thinking")
+	s.beginRunObservation(TurnRecord{RunID: "run_1", ResultText: "second"}, handler)
+	first := readObservationRequestID(t, requests)
+	second := readObservationRequestID(t, requests)
+	if first == second || s.pendingRunCount() != 2 {
+		t.Fatalf("expected two independent requests, got %s and %s", first, second)
+	}
+	s.applyObservedResponse(second, json.RawMessage(`{"run":{"id":"run_1"}}`))
+	s.applyObservedResponse(first, json.RawMessage(`{"run":{"id":"run_1"}}`))
+	if s.pendingRunCount() != 0 || s.Snapshot("chat").Turns != 2 {
+		t.Fatal("both observations must settle exactly once")
+	}
 	s.settleWG.Wait()
 	if strings.Join(replies, ",") != "first,second" {
 		t.Fatalf("reply order/duplicates: %v", replies)

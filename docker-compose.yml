@@ -1,25 +1,27 @@
 services:
-  wecom-bot:
+  wecom-bot: # 保留 Compose 服务键以便原地升级现有容器
     build: .
-    container_name: wecom-bot
+    container_name: nekodispatch
     restart: unless-stopped
     environment:
       # 企业微信机器人凭证（也可用 .env 文件注入）
-      WECOM_BOT_ID: ${WECOM_BOT_ID}
-      WECOM_BOT_SECRET: ${WECOM_BOT_SECRET}
+      WECOM_BOT_ID: ${WECOM_BOT_ID:-}
+      WECOM_BOT_SECRET: ${WECOM_BOT_SECRET:-}
       WECOM_BOT_NAMES: ${WECOM_BOT_NAMES:-}
+      NEKOCODE_BIN: ${NEKOCODE_BIN:-}
       # 每群独立工作区的父目录
-      WECOM_WORKDIR: /app/workspace
+      NEKODISPATCH_WORKDIR: /app/workspace
       # 面板在容器内监听，由下方端口映射限制为宿主机本地访问
-      WECOM_OBS_ADDR: ${WECOM_OBS_ADDR:-0.0.0.0:8766}
-      WECOM_OBS_TOKEN: ${WECOM_OBS_TOKEN:-}
-      WECOM_DATA_DIR: /app/data
-      WECOM_STATS_DIR: /app/data/obs
+      NEKODISPATCH_OBS_ADDR: ${NEKODISPATCH_OBS_ADDR:-${WECOM_OBS_ADDR:-0.0.0.0:8766}}
+      NEKODISPATCH_OBS_TOKEN: ${NEKODISPATCH_OBS_TOKEN:-${WECOM_OBS_TOKEN:-}}
+      NEKODISPATCH_OBS_CHAT: ${NEKODISPATCH_OBS_CHAT:-${WECOM_OBS_CHAT:-false}}
+      NEKODISPATCH_DATA_DIR: /app/data
+      NEKODISPATCH_STATS_DIR: /app/data/obs
     ports:
       # 127.0.0.1 绑定保证面板不对外暴露
       - "127.0.0.1:8766:8766"
     volumes:
-      # NekoCode 源码（只读），首次启动自动构建 nekocode-tui
+      # NekoCode 源码（只读），首次启动自动构建 headless CLI
       - ../NekoCode:/opt/NekoCode:ro
       # 工作区：每个群一个子目录，如 /app/workspace/<chatid>/
       - ./workspace:/app/workspace
@@ -27,3 +29,5 @@ services:
       - ./data:/app/data
       # --resume 与统计重建依赖 NekoCode 的会话快照和 run 记录
       - ./data/nekocode-sessions:/root/.nekocode/sessions
+      # 历史消息引用 NekoCode 接收图片后保存的会话附件
+      - ./data/nekocode-images:/root/.nekocode/tmp/images

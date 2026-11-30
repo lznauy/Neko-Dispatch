@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 // 全链路不变量：同一轮对话无论经过 实时写 → 重建重放 多少次，

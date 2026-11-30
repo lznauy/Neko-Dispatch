@@ -1,0 +1,20 @@
+{
+  "dashboard": {
+    "listen": "127.0.0.1:8766",
+    "allow_writes": true,
+    "token": ""
+  },
+  "runtime": {
+    "workdir": "workspaces",
+    "idle_timeout": "10m",
+    "max_concurrent_executions": 4
+  },
+  "channels": [
+    {
+      "type": "wecom",
+      "bot_id": "你的企业微信机器人ID",
+      "secret": "你的企业微信机器人Secret",
+      "names": ["值班助手"]
+    }
+  ]
+}

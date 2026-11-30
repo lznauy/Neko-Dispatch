@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"testing"
 	"time"
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 func TestRebuildLargeHistoryDoesNotDropTurns(t *testing.T) {

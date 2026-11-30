@@ -10,7 +10,7 @@ import (
 )
 
 // TestRealBinaryEndToEnd drives the installed nekocode binary through the
-// session layer exactly as wecom-bot does. It only runs when REAL_NEKOCODE_BIN
+// session layer exactly as nekodispatch does. It only runs when REAL_NEKOCODE_BIN
 // is set; it is a manual end-to-end check, not part of the default suite.
 func TestRealBinaryEndToEnd(t *testing.T) {
 	bin := os.Getenv("REAL_NEKOCODE_BIN")

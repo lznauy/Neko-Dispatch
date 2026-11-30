@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"wecom-bot/session"
-	"wecom-bot/wecom"
+	"nekodispatch/session"
+	"nekodispatch/wecom"
 )
 
 func TestDispatchImageVariantsReachHeadless(t *testing.T) {
@@ -63,7 +63,11 @@ func TestDispatchImageVariantsReachHeadless(t *testing.T) {
 				wantCaption = ""
 			}
 			r.Dispatch(context.Background(), nil, "request-one", msg)
-			capture := filepath.Join(r.dirFor(msg.ChatID), "received.ndjson")
+			workspace, err := r.messageDir(t.Context(), msg.ChatID, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			capture := filepath.Join(workspace, "received.ndjson")
 			var raw []byte
 			deadline := time.Now().Add(3 * time.Second)
 			for time.Now().Before(deadline) {
@@ -107,7 +111,7 @@ func TestDispatchImageVariantsReachHeadless(t *testing.T) {
 					t.Fatalf("invalid/overwritten attachment: %+v", block)
 				}
 				seen[block.Path] = true
-				data, err := os.ReadFile(filepath.Join(r.dirFor(msg.ChatID), block.Path))
+				data, err := os.ReadFile(filepath.Join(workspace, block.Path))
 				if err != nil || !bytes.Equal(data, originals[i]) {
 					t.Fatalf("image %d lost its content/key: %q err=%v", i, data, err)
 				}
@@ -124,6 +128,17 @@ func TestMessageTextKeepsQuotedContext(t *testing.T) {
 	msg.ChatType = "single"
 	if !strings.HasPrefix(messageText(normalizeMessage(msg, testMentionNames...)), "@Bot") {
 		t.Fatal("private-message text was stripped")
+	}
+}
+
+func TestDispatchTooManyImagesSkipsSessionAndDownloads(t *testing.T) {
+	root := t.TempDir()
+	r := New(Options{Session: session.Options{Bin: "/bin/cat"}, WorkDirBase: root, DataDir: t.TempDir()}, nil)
+	defer r.Close()
+	msg := wecom.Message{ID: "many", ChatID: "chat", ChatType: "group", MsgType: "mixed", Images: make([]wecom.Image, 9)}
+	r.Dispatch(t.Context(), wecom.New("bot", "secret"), "req", msg)
+	if _, err := os.Stat(filepath.Join(root, "chat")); !os.IsNotExist(err) {
+		t.Fatalf("over-limit message created a workspace: %v", err)
 	}
 }
 

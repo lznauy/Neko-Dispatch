@@ -18,7 +18,7 @@ func TestCorruptSessionMapIsNotOverwritten(t *testing.T) {
 	}
 
 	r := New(Options{DataDir: dataDir}, nil)
-	if got := r.loadSessionID("chat-a"); got != "" {
+	if got, err := r.loadSessionID("chat-a"); err == nil || got != "" {
 		t.Fatalf("loadSessionID on a corrupt map = %q, want empty", got)
 	}
 	r.saveSessionID("chat-new", "sess-new")

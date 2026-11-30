@@ -5,40 +5,46 @@ package router
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"strings"
 	"sync"
 	"time"
 
-	"wecom-bot/obs"
-	"wecom-bot/session"
-	"wecom-bot/wecom"
+	"github.com/google/uuid"
+
+	"nekodispatch/cards"
+	"nekodispatch/obs"
+	"nekodispatch/session"
+	"nekodispatch/wecom"
 )
 
 const (
 	seenTTL = 10 * time.Minute
 	seenMax = 4096
-	// 恢复会话的子进程在启动后短时间内即异常退出，视为 resume 失败，
-	// 清除映射以便下次新建会话。
-	resumeFailWindow = 15 * time.Second
 )
 
 // Options 路由器配置。
+type ExternalPolicy struct {
+	Workspace    string
+	ApproveTools []string
+}
+
 type Options struct {
-	Session session.Options
+	ExternalPolicies map[string]ExternalPolicy
+	Channels         map[string]*wecom.Client
+	Cards            *cards.Registry
+	Session          session.Options
 	// BotNames contains the exact display names and aliases stripped from group messages.
 	BotNames []string
-	// WorkDirBase 是每群独立工作目录的父目录；为空则全部共用进程 cwd。
+	// WorkDirBase 是每群独立工作目录的父目录；未设置时使用数据目录下的 workspaces。
 	WorkDirBase string
 	// SharedWorkDir 非空时，所有会话共用该已存在的工作区（优先于 WorkDirBase）。
 	SharedWorkDir string
 	// DataDir 存放 chatID → session_id 映射。为空则退回工作区目录，
 	// 再退回进程当前目录（仅为兼容旧行为，生产入口总会设置它）。
 	DataDir string
-	// NekocodeSessionsDir 是 NekoCode 的会话根目录（<home>/.nekocode/sessions）。
-	// 非空时，恢复前会校验会话快照仍然存在：NekoCode 会删除没有对话历史的
-	// 空会话，而映射可能还指向它，直接 --resume 会让子进程启动失败并丢掉
-	// 当前这条消息。为空表示无法校验，保持旧行为。
+	// NekocodeSessionsDir is used for live file observation and verifying deletions.
 	NekocodeSessionsDir string
 	// IdleTimeout 是会话空闲多久后回收子进程。零值表示用默认 10 分钟；
 	// 负值表示不回收。回收只结束进程，session_id 映射保留，下条消息恢复会话。
@@ -52,11 +58,17 @@ type Router struct {
 	opts   Options
 	sender *wecom.Client
 
-	mu        sync.Mutex
-	sessions  map[string]*entry
-	closed    bool
-	processes sync.WaitGroup
+	mu          sync.Mutex
+	sessions    map[string]*entry
+	closed      bool
+	processes   sync.WaitGroup
+	workers     map[string]map[*session.Session]chan struct{}
+	deleting    map[string]bool
+	submissions map[string]int
 
+	catalogMu sync.Mutex
+	catalog   session.ModelCatalog
+	catalogAt time.Time
 	persistMu sync.Mutex
 	seenMu    sync.Mutex
 	seen      map[string]time.Time
@@ -73,6 +85,7 @@ type Router struct {
 }
 
 type entry struct {
+	policy   cards.RolePolicy
 	sess     *session.Session
 	chatID   string
 	lastUsed time.Time
@@ -96,6 +109,7 @@ func New(opts Options, sender *wecom.Client) *Router {
 	opts.BotNames = names
 	return &Router{
 		opts: opts, sender: sender,
+		submissions: make(map[string]int), workers: make(map[string]map[*session.Session]chan struct{}), deleting: make(map[string]bool),
 		sessions: make(map[string]*entry), seen: make(map[string]time.Time),
 		now: time.Now,
 	}
@@ -112,24 +126,80 @@ func (r *Router) emit(kind, chatID, detail string) {
 	}
 }
 
+// RegisterWeCom makes a newly configured bot available to inbound and resumed tasks.
+func (r *Router) RegisterWeCom(id string, client *wecom.Client) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.opts.Channels[id] = client
+}
+
+func (r *Router) RegisterExternalPolicy(id string, policy ExternalPolicy) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.opts.ExternalPolicies == nil {
+		r.opts.ExternalPolicies = map[string]ExternalPolicy{}
+	}
+	r.opts.ExternalPolicies[id] = policy
+}
+
 // Dispatch 处理一条入站消息。
 func (r *Router) Dispatch(ctx context.Context, sender *wecom.Client, reqID string, msg wecom.Message) {
+	r.dispatch(ctx, ctx, sender, reqID, msg, msg.BotID, msg.ChatTarget(), r.opts.BotNames, "", "")
+}
+
+// DispatchWeCom uses the identity of the authenticated connection even when the
+// platform omits aibotid in a callback.
+func (r *Router) DispatchWeCom(ctx context.Context, botID string, names []string, reqID string, msg wecom.Message) {
+	r.DispatchWeComWithTemplate(ctx, botID, names, reqID, msg, "")
+}
+
+func (r *Router) DispatchWeComWithTemplate(ctx context.Context, botID string, names []string, reqID string, msg wecom.Message, template string) {
+	r.DispatchWeComInWorkspace(ctx, botID, names, reqID, msg, template, "")
+}
+
+func (r *Router) DispatchWeComInWorkspace(ctx context.Context, botID string, names []string, reqID string, msg wecom.Message, template, workspaceID string) {
+	r.DispatchWeComCallback(ctx, ctx, botID, names, reqID, msg, template, workspaceID)
+}
+
+// DispatchWeComCallback ties incoming transfers to the channel while keeping
+// the headless session alive across credential rotation and channel edits.
+func (r *Router) DispatchWeComCallback(lifetime, channel context.Context, botID string, names []string, reqID string, msg wecom.Message, template, workspaceID string) {
+	r.mu.Lock()
+	sender := r.opts.Channels[botID]
+	r.mu.Unlock()
+	if sender == nil || (msg.BotID != "" && msg.BotID != botID) {
+		return
+	}
+	key := r.opts.Cards.WeComKey(botID, msg.ChatTarget())
+	if msg.ID != "" && key != msg.ChatTarget() {
+		// Input UUIDs and image filenames can also be visible across shared workspaces.
+		msg.ID = uuid.NewSHA1(uuid.NameSpaceOID, []byte(botID+"\x00"+msg.ID)).String()
+	}
+	r.dispatch(lifetime, channel, sender, reqID, msg, botID, key, names, template, workspaceID)
+}
+
+func (r *Router) dispatch(lifetime, ctx context.Context, sender *wecom.Client, reqID string, msg wecom.Message, botID, chatID string, names []string, template, workspaceID string) {
 	if msg.EventType != "" {
-		// 进群/退群等事件：目前仅记录日志，session 仍按消息驱动创建。
+		// 进入单聊、卡片操作等事件仅记录日志，任务由消息驱动。
 		log.Printf("[router] event: %s raw=%s", msg.EventType, msg.Raw)
 		return
 	}
-	if msg.ID != "" && !r.accept(msg.BotID+"\x00"+msg.ID) {
+	if msg.ID != "" && !r.accept(botID+"\x00"+msg.ID) {
 		return // 重复投递，静默丢弃
 	}
-	chatID := msg.ChatTarget()
-	if chatID == "" {
+	target := msg.ChatTarget()
+	if target == "" {
 		return
 	}
-	msg = normalizeMessage(msg, r.opts.BotNames...)
+	msg = normalizeMessage(msg, names...)
 	// Commands use the current instruction only, even when quoting images.
 	if arg, ok := parseFileCommand(msg.Text); ok {
-		r.sendFile(ctx, sender, reqID, chatID, arg)
+		r.sendFile(ctx, sender, reqID, chatID, target, arg, workspaceID)
+		return
+	}
+	// Headless counts both current and quoted image blocks in its per-turn limit.
+	if len(msg.Images) > 8 {
+		_ = sender.ReplyText(ctx, reqID, "一条消息最多支持 8 张图片（含引用），请分批发送。")
 		return
 	}
 	text := messageText(msg)
@@ -138,22 +208,125 @@ func (r *Router) Dispatch(ctx context.Context, sender *wecom.Client, reqID strin
 	}
 	preview := truncateLog(text)
 	log.Printf("[router] message: chat=%s from=%s text=%q images=%d", chatID, msg.FromUserID, preview, len(msg.Images))
-	sess, err := r.sessionFor(ctx, chatID)
-	if err != nil {
-		log.Printf("[router] session for %s: %v", chatID, err)
-		_ = sender.ReplyText(ctx, reqID, "会话创建失败: "+err.Error())
-		return
+	chatType := msg.ChatType
+	if chatType == "group" && !msg.IsGroup() {
+		chatType = ""
 	}
-	paths, err := r.saveImages(ctx, chatID, msg.ID, msg.Images)
-	if err != nil {
-		log.Printf("[router] download images for %s: %v", chatID, err)
-		_ = sender.ReplyText(ctx, reqID, "图片下载失败，请重发。")
-		return
+	var policy cards.RolePolicy
+	if template != "" {
+		instruction, p, err := r.opts.Cards.ChatTemplate(ctx, template)
+		if err != nil {
+			log.Printf("[router] load chat template %s: %v", template, err)
+			_ = sender.ReplyText(ctx, reqID, "无法读取此连接绑定的任务模板，请联系管理员")
+			return
+		}
+		text = instruction + "\n\n用户消息：\n" + text
+		policy = p
 	}
-	if err := sess.SendImage(msg.ID, text, paths); err != nil {
-		log.Printf("[router] send to session %s: %v", chatID, err)
-		_ = sender.SendMarkdown(ctx, chatID, "会话已断开，请重新发送消息。")
-		r.dropSession(chatID, sess)
+	_, err := r.Submit(lifetime, ctx, Submission{WorkspaceID: workspaceID, Policy: policy, Source: cards.WeCom, ChatType: chatType, Key: chatID, InputID: msg.ID, Text: text, PrepareImages: func() ([]string, error) {
+		return r.saveImages(ctx, chatID, msg.ID, msg.Images)
+	}})
+	if err != nil && ctx.Err() == nil {
+		log.Printf("[router] message for %s: %v", chatID, err)
+		_ = sender.ReplyText(ctx, reqID, "会话暂时无法接收消息："+err.Error())
+	}
+}
+
+// Ask sends dashboard input to the same FIFO and workspace as WeCom. The
+// process belongs to the daemon even if the browser leaves during the turn.
+func (r *Router) Ask(lifetime, request context.Context, chatID, text string) (session.TurnRecord, error) {
+	return r.AskCard(lifetime, request, chatID, "", text)
+}
+
+func (r *Router) AskCard(lifetime, request context.Context, chatID, cardID, text string) (session.TurnRecord, error) {
+	return r.Submit(lifetime, request, Submission{Source: cards.Dashboard, Key: chatID, CardID: cardID, Text: text})
+}
+
+// Submission identifies the origin of this input independently of the card's
+// creator. IM submissions deliver asynchronously; callers of other origins
+// receive only the correlated foreground result.
+type Submission struct {
+	WorkspaceID                        string // Source default used only when an inbound message creates a card.
+	Policy                             cards.RolePolicy
+	Source, Key, CardID, InputID, Text string
+	ChatType                           string // WeCom callback metadata.
+	Attachments                        []session.Attachment
+	Preview                            session.PreviewHandler
+	PrepareImages                      func() ([]string, error)
+}
+
+func (r *Router) Submit(lifetime, request context.Context, in Submission) (session.TurnRecord, error) {
+	empty := session.TurnRecord{}
+	if err := request.Err(); err != nil {
+		return empty, err
+	}
+	release := r.reserveInput(in.Key)
+	defer release()
+	im := in.Source == cards.WeCom
+	if in.Source == cards.Dashboard && in.InputID == "" && in.CardID != "" && r.opts.Cards != nil {
+		role, err := r.opts.Cards.ManualConversationRole(request, in.Key, in.CardID)
+		if err != nil {
+			return empty, err
+		}
+		if role.ID != "" {
+			in.Policy = role.RolePolicy
+			if role.Instruction != "" {
+				in.Text = "角色：" + role.Name + "\n" + role.Instruction + "\n\n用户消息：\n" + in.Text
+			}
+		}
+	}
+	sess, err := r.sessionWithPolicy(lifetime, in.Key, in.CardID, im, in.ChatType, in.Policy, in.WorkspaceID, in.InputID)
+	if err != nil {
+		return empty, err
+	}
+	var rec session.TurnRecord
+	if im {
+		var paths []string
+		if in.PrepareImages != nil {
+			paths, err = in.PrepareImages()
+			if err != nil {
+				return empty, fmt.Errorf("下载图片失败: %w", err)
+			}
+		}
+		if err := request.Err(); err != nil {
+			return empty, err
+		}
+		err = sess.SendImage(in.InputID, in.Text, paths)
+	} else {
+		rec, err = sess.AskWithAttachments(request, in.InputID, in.Text, in.Attachments, in.Preview)
+		if len(rec.Attachments) > 0 {
+			r.obsMu.Lock()
+			store := r.store
+			r.obsMu.Unlock()
+			if store == nil {
+				rec.Attachments = nil
+			} else if publishErr := store.PublishTurnFiles(lifetime, in.Key, rec); publishErr != nil {
+				log.Printf("[router] attachment links for %s: %v", in.Key, publishErr)
+				rec.Attachments = nil
+			}
+		}
+	}
+	if err != nil && (im || sess.Stats().State() == session.StateDead) {
+		r.dropSession(in.Key, sess)
+	}
+	return rec, err
+}
+
+// A card must remain routable between resolving its session and writing the
+// user frame, including time spent fetching attachments.
+func (r *Router) reserveInput(key string) func() {
+	r.mu.Lock()
+	r.submissions[key]++
+	r.mu.Unlock()
+	return func() { r.releaseInput(key) }
+}
+
+func (r *Router) releaseInput(key string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.submissions[key]--
+	if r.submissions[key] == 0 {
+		delete(r.submissions, key)
 	}
 }
 
@@ -183,15 +356,131 @@ func messageText(msg wecom.Message) string {
 
 // sessionFor 返回 chatID 对应的会话，不存在或已退出则创建。
 func (r *Router) sessionFor(ctx context.Context, chatID string) (*session.Session, error) {
+	return r.openSession(ctx, chatID, "", true, "")
+}
+
+func (r *Router) openSession(ctx context.Context, chatID, expectedID string, inbound bool, chatType string) (*session.Session, error) {
+	return r.sessionWithPolicy(ctx, chatID, expectedID, inbound, chatType, cards.RolePolicy{}, "", "")
+}
+
+func (r *Router) sessionWithPolicy(ctx context.Context, chatID, expectedID string, inbound bool, chatType string, policy cards.RolePolicy, workspaceID, inputID string) (*session.Session, error) {
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
 		return nil, errors.New("router closed")
 	}
-	if e, ok := r.sessions[chatID]; ok && e.sess.Stats().State() != session.StateDead {
-		e.lastUsed = time.Now()
-		r.mu.Unlock()
-		return e.sess, nil
+	card := cards.Card{Source: cards.WeCom, Key: chatID}
+	sender, target := r.sender, chatID
+	if registry := r.opts.Cards; registry != nil {
+		var err error
+		if inbound && expectedID == "" {
+			card, err = registry.EnsureGroupInWorkspace(ctx, chatID, workspaceID)
+		} else {
+			card, err = registry.Lookup(ctx, chatID)
+		}
+		if err != nil || card.Deleting || (inbound && card.Source != cards.WeCom) || (expectedID != "" && card.ID != expectedID) {
+			r.mu.Unlock()
+			if err != nil {
+				return nil, err
+			}
+			return nil, errors.New("任务已变更或正在删除，请刷新")
+		}
+		if inbound && chatType != "" {
+			if err := registry.ObserveChatType(ctx, card, chatType); err != nil {
+				r.mu.Unlock()
+				return nil, err
+			}
+		}
+		if card.Source == cards.Dashboard {
+			available, checkErr := registry.ConversationAvailable(ctx, chatID, card.ID)
+			if checkErr != nil || !available {
+				r.mu.Unlock()
+				if checkErr != nil {
+					return nil, checkErr
+				}
+				return nil, errors.New("对话已删除或正在删除，请刷新")
+			}
+		}
+		if !inbound && inputID == "" && policy == (cards.RolePolicy{}) {
+			policy, err = registry.ConversationRolePackage(ctx, chatID, card.ID)
+			if err != nil {
+				r.mu.Unlock()
+				return nil, err
+			}
+		}
+		if !inbound && chatID != card.Key {
+			handoff, err := registry.HandoffConversation(ctx, chatID, card.ID)
+			if err != nil {
+				r.mu.Unlock()
+				return nil, err
+			}
+			if handoff.ExecutionID != "" {
+				if handoff.Waiting() && handoff.ExecutionID != inputID {
+					r.mu.Unlock()
+					return nil, errors.New("交接执行结束后可继续对话")
+				}
+				policy = handoff.RolePolicy
+			}
+		}
+		if r.opts.Channels != nil {
+			sender, target = r.opts.Channels[card.BotID], card.Target
+		}
+		expectedID = card.ID
+	}
+	if e := r.sessions[chatID]; e != nil {
+		state, id, established := e.sess.Stats().RoutingState()
+		var disk session.SnapshotFileState
+		if state != session.StateDead && established {
+			disk = session.CheckSnapshot(r.opts.NekocodeSessionsDir, id)
+		}
+		if e.policy != policy && state != session.StateDead {
+			if state != session.StateIdle || r.submissions[chatID] > 1 {
+				r.mu.Unlock()
+				return nil, errors.New("当前对话正在使用另一套执行配置，请在运行结束后重试")
+			}
+			delete(r.sessions, chatID)
+			e.sess.Close()
+		} else {
+			switch disk {
+			case session.SnapshotUnavailable:
+				r.mu.Unlock()
+				return nil, errors.New("会话存储暂时不可用，请稍后重试")
+			case session.SnapshotInvalidID:
+				r.mu.Unlock()
+				return nil, errors.New("会话绑定无效，请检查映射")
+			case session.SnapshotMissing:
+				if state != session.StateIdle {
+					r.mu.Unlock()
+					return nil, errors.New("原会话快照已缺失，请在当前轮次结束后重新发送")
+				}
+				delete(r.sessions, chatID)
+				e.sess.Close()
+			default:
+				if state != session.StateDead {
+					e.lastUsed = time.Now()
+					r.mu.Unlock()
+					return e.sess, nil
+				}
+			}
+		}
+	}
+	// A reaped or detached worker may still be writing its last turn. Wait
+	// outside the routing lock before starting its successor.
+	if current := r.sessions[chatID]; current == nil || current.sess.Stats().State() == session.StateDead {
+		for worker, stopped := range r.workers[chatID] {
+			r.mu.Unlock()
+			// A failed stdin write marks a worker dead before its subprocess
+			// necessarily exits. Finish its shutdown and observation callbacks.
+			if current != nil && current.sess == worker && worker.PID() != 0 {
+				worker.Close()
+			}
+			select {
+			case <-stopped:
+				return r.sessionWithPolicy(ctx, chatID, expectedID, inbound, chatType, policy, workspaceID, inputID)
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
 	}
 	// A dead slot is kept in the router map only until the next message
 	// replaces it; obs.Live already dropped it when the process exited.
@@ -200,40 +489,85 @@ func (r *Router) sessionFor(ctx context.Context, chatID string) (*session.Sessio
 		stale = e
 	}
 	opts := r.opts.Session
-	if r.opts.SharedWorkDir != "" {
-		opts.Dir = r.opts.SharedWorkDir
-	} else {
-		opts.Dir = r.workDir(chatID)
+	if card.Source == cards.External {
+		policy, ok := r.opts.ExternalPolicies[card.Instance]
+		if !ok || card.Workspace != policy.Workspace {
+			r.mu.Unlock()
+			return nil, errors.New("工单来源未启用或已变更原工作区")
+		}
+		opts.ToolApprovals = make(map[string]bool, len(policy.ApproveTools))
+		for _, tool := range policy.ApproveTools {
+			opts.ToolApprovals[tool] = true
+		}
 	}
-	// 尝试恢复上次（或上次进程生命周期内）的会话。映射可能指向一个已被
-	// NekoCode 删除的空会话；先校验，避免带着必然失败的 --resume 启动进程。
-	opts.ResumeSessionID = r.loadSessionID(chatID)
-	if opts.ResumeSessionID != "" && !r.resumeTargetExists(opts.ResumeSessionID) {
-		log.Printf("[router] session %s no longer exists on disk, starting a new session", opts.ResumeSessionID)
-		r.saveSessionID(chatID, "")
-		opts.ResumeSessionID = ""
+	dir, err := r.cardDir(card)
+	if err != nil {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("工作目录不可用: %w", err)
 	}
-	resumed := opts.ResumeSessionID
-	startedAt := time.Now()
+	opts.Dir = dir
+	// The peer decides whether the requested session can be recovered.
+	bindings, err := r.SessionBindings()
+	resumed := bindings[chatID]
+	if err == nil && resumed == "" && r.opts.Cards != nil && r.store != nil {
+		resumed, err = r.store.LastCardSession(ctx, chatID)
+	}
+	if err == nil {
+		err = r.checkSessionOwner(ctx, bindings, chatID, resumed)
+	}
+	if err != nil {
+		r.mu.Unlock()
+		return nil, err
+	}
+	if registry := r.opts.Cards; registry != nil {
+		opts.ModelPreference, err = registry.ModelPreference(ctx, chatID, expectedID)
+		if err != nil {
+			r.mu.Unlock()
+			return nil, err
+		}
+	}
+	if policy.Model != "" {
+		opts.ModelPreference = policy.Model
+	}
+	if reg := r.opts.Cards; reg != nil && (inbound || inputID != "") {
+		if err := reg.SetConversationRolePackage(ctx, chatID, expectedID, policy); err != nil {
+			r.mu.Unlock()
+			return nil, err
+		}
+	}
+	opts.Role = policy.Package
+	opts.ToolApprovals = policy.LimitApprovals(opts.ToolApprovals)
+	opts.ResumeSessionID = resumed
+	opts.NewIfMissing = resumed != ""
+	opts.PinSession = true
+	var sess *session.Session
 	opts.OnSession = func(id string) {
-		r.saveSessionID(chatID, id)
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if current := r.sessions[chatID]; current != nil && current.sess == sess {
+			r.saveSessionID(chatID, id)
+			if resumed != "" && id != resumed {
+				r.emit("session_detached", chatID, "session_not_found")
+			}
+		}
 	}
 	opts.OnExit = func(err error) {
-		if resumed != "" && err != nil && time.Since(startedAt) < resumeFailWindow {
-			// 恢复失败，清除映射回退到新建会话。
-			log.Printf("[router] resume %s failed, falling back to new session: %v", resumed, err)
+		if errors.Is(err, session.ErrResumeFailed) {
 			r.emit("session_resume_failed", chatID, err.Error())
-			r.saveSessionID(chatID, "")
 		}
 		log.Printf("[router] session %s exited: %v", chatID, err)
 	}
 	// The observer must be created together with the session so it always
 	// receives the session's own Stats; assigning opts.Observer after New
 	// would be ignored because New copies its options.
-	sess := session.New(opts, func(stats *session.Stats) session.Observer {
+	sess = session.New(opts, func(stats *session.Stats) session.Observer {
 		return r.newObserver(chatID, r.live, stats)
 	})
-	if err := sess.Start(ctx, r.frameHandler(chatID)); err != nil {
+	var deliver session.Handler
+	if card.Source == cards.WeCom && sender != nil {
+		deliver = frameHandler(sender, target)
+	}
+	if err := sess.Start(ctx, deliver); err != nil {
 		r.live.ForgetSession(chatID, sess.Stats())
 		sess.Close()
 		r.mu.Unlock()
@@ -243,12 +577,24 @@ func (r *Router) sessionFor(ctx context.Context, chatID string) (*session.Sessio
 		r.emit("session_start_failed", chatID, err.Error())
 		return nil, err
 	}
+	if r.workers[chatID] == nil {
+		r.workers[chatID] = make(map[*session.Session]chan struct{})
+	}
+	stopped := make(chan struct{})
+	r.workers[chatID][sess] = stopped
 	r.processes.Add(1)
 	go func() {
 		defer r.processes.Done()
 		sess.Wait()
+		r.mu.Lock()
+		delete(r.workers[chatID], sess)
+		close(stopped)
+		if len(r.workers[chatID]) == 0 {
+			delete(r.workers, chatID)
+		}
+		r.mu.Unlock()
 	}()
-	r.sessions[chatID] = &entry{sess: sess, chatID: chatID, lastUsed: time.Now()}
+	r.sessions[chatID] = &entry{sess: sess, policy: policy, chatID: chatID, lastUsed: time.Now()}
 	log.Printf("[router] session created: %s (total %d)", chatID, len(r.sessions))
 	r.mu.Unlock()
 	if stale != nil {
@@ -260,14 +606,14 @@ func (r *Router) sessionFor(ctx context.Context, chatID string) (*session.Sessio
 }
 
 // frameHandler 把会话输出回发到对应群聊。
-func (r *Router) frameHandler(chatID string) session.Handler {
+func frameHandler(sender *wecom.Client, chatID string) session.Handler {
 	return func(final bool, text string) {
 		if !final || text == "" {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		if err := r.sender.SendMarkdown(ctx, chatID, text); err != nil {
+		if err := sender.SendMarkdown(ctx, chatID, text); err != nil {
 			log.Printf("[router] deliver to %s: %v", chatID, err)
 		} else {
 			log.Printf("[router] delivered result to %s (%d bytes)", chatID, len(text))

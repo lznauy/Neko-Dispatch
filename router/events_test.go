@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"wecom-bot/obs"
-	"wecom-bot/session"
+	"nekodispatch/obs"
+	"nekodispatch/session"
 )
 
 // newObsRouter wires a router to a real store so emitted events can be read back.

@@ -4,8 +4,43 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"strings"
 	"testing"
 )
+
+func TestCoordinatorRunKeepsQueuedInputs(t *testing.T) {
+	s := New(Options{}, nil)
+	s.stdin = discardWriter{}
+	for _, id := range []string{"first", "second"} {
+		if err := s.Send(id, "hello"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(frames string) {
+		t.Helper()
+		if err := s.readLoop(t.Context(), strings.NewReader(frames), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read(`{"type":"system","subtype":"init","session_id":"sid","run_id":"review","user_message_uuid":"review","nekocode_source":{"kind":"task_completion","id":"plan"}}
+{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"read"}]}}`)
+	snap := s.Snapshot("chat")
+	if snap.State != StateRunning || snap.Current == nil || snap.Current.UserUUID != "review" {
+		t.Fatalf("missing coordinator turn: %+v", snap)
+	}
+	read(`{"type":"result","session_id":"sid","run_id":"review","user_message_uuid":"review","result":"reviewed"}`)
+	snap = s.Snapshot("chat")
+	if snap.Last == nil || snap.Last.ID != "sid/review" || snap.Last.ToolCalls != 1 ||
+		snap.Current == nil || snap.Current.UserUUID != "first" || snap.Current.ToolCalls != 0 {
+		t.Fatalf("review consumed or contaminated first input: %+v", snap)
+	}
+	read(`{"type":"system","subtype":"init","session_id":"sid","run_id":"run_1","user_message_uuid":"first"}
+{"type":"result","session_id":"sid","run_id":"run_1","user_message_uuid":"first","result":"done"}`)
+	snap = s.Snapshot("chat")
+	if snap.Last.ID != "sid/run_1" || snap.Last.ToolCalls != 0 || snap.Current == nil || snap.Current.UserUUID != "second" {
+		t.Fatalf("user queue out of order: %+v", snap)
+	}
+}
 
 func TestQueuedTurnsKeepSeparateState(t *testing.T) {
 	st := NewStats()
@@ -70,8 +105,7 @@ func TestSendRegistersTurnBeforeWriting(t *testing.T) {
 }
 
 func TestObservationSettlementDoesNotEraseNextTurn(t *testing.T) {
-	s := New(Options{}, nil)
-	s.stdin = discardWriter{}
+	s, pipe := newBufferedPipeSession(t)
 	s.Stats().SetSession("session-1", map[string]any{"capabilities": []any{"observe.run"}})
 	s.Stats().Send("u1")
 	s.Stats().Started("run_1", "m1", "thinking")
@@ -80,13 +114,8 @@ func TestObservationSettlementDoesNotEraseNextTurn(t *testing.T) {
 	s.beginRunObservation(TurnRecord{UserUUID: "u1", RunID: "run_1"}, nil)
 	s.Stats().Started("run_2", "m2", "thinking")
 	s.Stats().ToolStarted("call2", "shell", "command=second")
-	s.obsMu.Lock()
-	pending := s.pendingRuns["run_1"]
-	s.obsMu.Unlock()
-	if pending == nil {
-		t.Fatal("missing pending observation")
-	}
-	s.applyObservedResponse(pending.requestID, json.RawMessage(`{"run":{"id":"run_1","tools":1}}`))
+	id := readObservationRequestID(t, json.NewDecoder(pipe))
+	s.applyObservedResponse(id, json.RawMessage(`{"run":{"id":"run_1","tools":1}}`))
 	snap := s.Snapshot("chat")
 	if snap.Current == nil || snap.Current.RunID != "run_2" || snap.State != StateRunning {
 		t.Fatalf("late settlement erased next turn: %+v", snap)
@@ -99,6 +128,15 @@ func TestObservationSettlementDoesNotEraseNextTurn(t *testing.T) {
 		t.Fatalf("next activities corrupted: %+v", acts)
 	}
 	s.Stats().Died(nil)
+}
+
+func readObservationRequestID(t *testing.T, dec *json.Decoder) string {
+	t.Helper()
+	var frame wireFrame
+	if err := dec.Decode(&frame); err != nil || frame.RequestID == "" {
+		t.Fatalf("invalid observation request %q: %v", frame.RequestID, err)
+	}
+	return frame.RequestID
 }
 
 type discardWriter struct{}

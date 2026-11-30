@@ -77,10 +77,11 @@ type ContextSnapshot struct {
 // Activity is one observable step inside a turn. Only structured summaries
 // are recorded: never prompts, tool arguments or model output.
 type Activity struct {
-	At     time.Time `json:"at"`
-	Kind   string    `json:"kind"` // tool / thinking / phase / error / notice
-	Name   string    `json:"name,omitempty"`
-	Detail string    `json:"detail,omitempty"`
+	InProgress bool      `json:"inProgress,omitempty"` // set only on a live copy of an open tool call
+	At         time.Time `json:"at"`
+	Kind       string    `json:"kind"` // tool / thinking / phase / error / notice
+	Name       string    `json:"name,omitempty"`
+	Detail     string    `json:"detail,omitempty"`
 	// CallID links this row to the run store's tool entry so a repeated tool
 	// name cannot swap arguments between rows when observations merge in.
 	CallID string `json:"callId,omitempty"`
@@ -116,7 +117,8 @@ type TurnRecord struct {
 	// ResultText is the final user-facing text. It is never persisted or sent
 	// to the dashboard; it only carries the result frame to the delivery
 	// callback in result-frame order, independently of observation settlement.
-	ResultText string `json:"-"`
+	ResultText  string             `json:"-"`
+	Attachments []StoredAttachment `json:"-"`
 	// UserInput and AssistantReply carry one turn's conversation for the
 	// dashboard detail view. They are set from the recorded event stream when a
 	// turn is rebuilt, and from the live frame path for in-flight turns.
@@ -136,33 +138,35 @@ type TokenTotals struct {
 
 // TurnLive is the in-flight turn projection used by the live dashboard.
 type TurnLive struct {
-	UserUUID   string    `json:"userUuid"`
-	RunID      string    `json:"run_id,omitempty"`
-	StartedAt  time.Time `json:"startedAt"`
-	Phase      string    `json:"phase"`
-	ToolCalls  int       `json:"toolCalls"`
-	ToolErrors int       `json:"toolErrors"`
+	Activities []Activity `json:"activities,omitempty"`
+	UserUUID   string     `json:"userUuid"`
+	RunID      string     `json:"run_id,omitempty"`
+	StartedAt  time.Time  `json:"startedAt"`
+	Phase      string     `json:"phase"`
+	ToolCalls  int        `json:"toolCalls"`
+	ToolErrors int        `json:"toolErrors"`
 }
 
 // Snapshot summarizes one session. It never contains user content.
 type Snapshot struct {
-	ChatID       string           `json:"chatId"`
-	SessionID    string           `json:"sessionId"`
-	Pid          int              `json:"pid"`
-	State        State            `json:"state"`
-	Model        string           `json:"model"`
-	CWD          string           `json:"cwd"`
-	Version      string           `json:"nekocodeVersion,omitempty"`
-	StartedAt    time.Time        `json:"startedAt"`
-	LastActivity time.Time        `json:"lastActivityAt"`
-	Restarts     int              `json:"restarts"`
-	Turns        int              `json:"turns"`
-	FailedTurns  int              `json:"failedTurns"`
-	Tokens       TokenTotals      `json:"tokens"`
-	Context      *ContextSnapshot `json:"context,omitempty"`
-	Current      *TurnLive        `json:"current,omitempty"`
-	Last         *TurnRecord      `json:"last,omitempty"`
-	ExitError    string           `json:"exitError,omitempty"`
+	SnapshotState SnapshotFileState `json:"snapshotState,omitempty"` // set by the dashboard when checking the session root
+	ChatID        string            `json:"chatId"`
+	SessionID     string            `json:"sessionId"`
+	Pid           int               `json:"pid"`
+	State         State             `json:"state"`
+	Model         string            `json:"model"`
+	CWD           string            `json:"cwd"`
+	Version       string            `json:"nekocodeVersion,omitempty"`
+	StartedAt     time.Time         `json:"startedAt"`
+	LastActivity  time.Time         `json:"lastActivityAt"`
+	Restarts      int               `json:"restarts"`
+	Turns         int               `json:"turns"`
+	FailedTurns   int               `json:"failedTurns"`
+	Tokens        TokenTotals       `json:"tokens"`
+	Context       *ContextSnapshot  `json:"context,omitempty"`
+	Current       *TurnLive         `json:"current,omitempty"`
+	Last          *TurnRecord       `json:"last,omitempty"`
+	ExitError     string            `json:"exitError,omitempty"`
 }
 
 const maxActivities = 64
@@ -189,11 +193,12 @@ type Stats struct {
 	failedTurns int
 	totals      TokenTotals
 
-	context *ContextSnapshot
-	current *TurnLive
-	queued  []TurnLive
-	last    *TurnRecord
-	actLog  []Activity
+	context         *ContextSnapshot
+	current         *TurnLive
+	queued          []TurnLive
+	last            *TurnRecord
+	actLog          []Activity
+	activityChanged chan struct{}
 
 	toolStarted    map[string]time.Time
 	toolNames      map[string]string
@@ -229,6 +234,14 @@ func (s *Stats) State() State {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.state
+}
+
+// RoutingState reads the binding and its lifecycle together. A fresh running
+// turn can announce a session before the first snapshot has been written.
+func (s *Stats) RoutingState() (state State, id string, established bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.state, s.sessionID, s.resumed || (s.last != nil && s.last.SessionID == s.sessionID)
 }
 
 // LastActivity returns the time of the most recent observable activity.
@@ -276,6 +289,15 @@ func (s *Stats) SetSession(id string, init map[string]any) {
 	if s.state == StateStarting {
 		s.state = StateIdle
 	}
+}
+
+// BoundSession records the acknowledged binding before a user turn is submitted.
+func (s *Stats) BoundSession(id string, resumed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessionID, s.resumed = id, resumed
+	s.state = StateIdle
+	s.lastActivity = time.Now()
 }
 
 // Capability reports whether the subprocess advertised a capability.
@@ -333,6 +355,7 @@ func (s *Stats) Send(uuid string) {
 }
 
 func (s *Stats) resetTurnLocked() {
+	s.notifyActivityLocked()
 	s.actLog = s.actLog[:0]
 	s.toolStarted = make(map[string]time.Time)
 	s.toolNames = make(map[string]string)
@@ -380,11 +403,25 @@ func (s *Stats) advanceTurnLocked() {
 
 // Started records the run id once system/init is observed.
 func (s *Stats) Started(runID, model, phase string) {
+	s.startRun(runID, model, phase, false)
+}
+
+func (s *Stats) startRun(runID, model, phase string, coordinator bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if coordinator {
+		// Headless can start a task review ahead of a submitted user message.
+		// Return the waiting input to the head of the FIFO until the review settles.
+		if s.current != nil {
+			s.queued = append([]TurnLive{*s.current}, s.queued...)
+		}
+		s.current = &TurnLive{UserUUID: runID, StartedAt: time.Now()}
+		s.resetTurnLocked()
+	}
 	if s.current == nil {
 		return
 	}
+	s.notifyActivityLocked()
 	if runID != "" {
 		s.current.RunID = runID
 	}
@@ -401,6 +438,7 @@ func (s *Stats) Started(runID, model, phase string) {
 // recordLocked appends one activity, evicting the oldest when the ring is
 // full, and returns the index the activity ended up at.
 func (s *Stats) recordLocked(a Activity) int {
+	s.notifyActivityLocked()
 	if len(s.actLog) >= maxActivities {
 		copy(s.actLog, s.actLog[1:])
 		s.actLog = s.actLog[:maxActivities-1]
@@ -470,6 +508,7 @@ func (s *Stats) ToolFinished(id string, isError bool) {
 		s.actLog[idx].Kind = kind
 		s.actLog[idx].DurationMS = dur
 		s.actLog[idx].IsError = isError
+		s.notifyActivityLocked()
 		return
 	}
 	// The opening row was evicted from the ring: record the completion alone so
@@ -492,7 +531,8 @@ func (s *Stats) Phase(phase string) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.current != nil {
+	if s.current != nil && s.current.Phase != phase {
+		s.notifyActivityLocked()
 		s.current.Phase = phase
 	}
 	s.lastActivity = time.Now()
@@ -517,6 +557,7 @@ func (s *Stats) Reasoning(delta string) {
 	s.lastActivity = now
 	last := len(s.actLog) - 1
 	if last >= 0 && s.actLog[last].Kind == "thinking" {
+		s.notifyActivityLocked()
 		s.actLog[last].Detail = formatChars(s.reasoningChars)
 		s.actLog[last].DurationMS = now.Sub(s.actLog[last].At).Milliseconds()
 		return
@@ -628,6 +669,7 @@ func (s *Stats) Finish(rec TurnRecord) TurnRecord {
 	defer s.mu.Unlock()
 	rec = s.captureLocked(rec)
 
+	s.notifyActivityLocked()
 	s.turns++
 	if rec.IsError {
 		s.failedTurns++
@@ -652,6 +694,7 @@ func (s *Stats) Finish(rec TurnRecord) TurnRecord {
 func (s *Stats) Died(err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.notifyActivityLocked()
 	s.state = StateDead
 	if err != nil {
 		s.exitError = err.Error()
@@ -674,6 +717,10 @@ func (s *Stats) Snapshot(chatID string) Snapshot {
 	}
 	if s.current != nil {
 		c := *s.current
+		c.Activities = append([]Activity(nil), s.actLog...)
+		for _, index := range s.toolActivity {
+			c.Activities[index].InProgress = true
+		}
 		out.Current = &c
 	}
 	if s.last != nil {
@@ -682,6 +729,24 @@ func (s *Stats) Snapshot(chatID string) Snapshot {
 		out.Last = &l
 	}
 	return out
+}
+
+// WatchActivity returns a one-shot broadcast for turn or trace changes.
+// Subscribe before taking a snapshot so a concurrent update cannot be missed.
+func (s *Stats) WatchActivity() <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.activityChanged == nil {
+		s.activityChanged = make(chan struct{})
+	}
+	return s.activityChanged
+}
+
+func (s *Stats) notifyActivityLocked() {
+	if s.activityChanged != nil {
+		close(s.activityChanged)
+		s.activityChanged = nil
+	}
 }
 
 // Activities returns a copy of the current turn's recent activity.

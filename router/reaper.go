@@ -3,7 +3,7 @@ package router
 import (
 	"log"
 	"time"
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 // defaultIdleTimeout 是会话空闲多久后回收子进程。
@@ -77,7 +77,7 @@ func (r *Router) reapIdle(now time.Time) int {
 	var idle []victim
 	r.mu.Lock()
 	for chatID, e := range r.sessions {
-		if e.sess == nil {
+		if e.sess == nil || r.submissions[chatID] > 0 {
 			continue
 		}
 		stats := e.sess.Stats()

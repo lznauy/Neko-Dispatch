@@ -2,8 +2,9 @@ package session
 
 import (
 	"encoding/json"
-	"fmt"
 	"time"
+
+	"github.com/google/uuid"
 )
 
 // observedRun mirrors the observe.run payload. Only fields the host persists
@@ -48,7 +49,6 @@ const maxObservationRequests = 16
 // pendingRun is one observe.run request that has not been settled yet.
 type pendingRun struct {
 	turn      TurnRecord
-	runID     string
 	requestID string
 	done      chan struct{}
 }
@@ -60,16 +60,16 @@ func (s *Session) beginRunObservation(rec TurnRecord, onFrame Handler) {
 	rec = s.Stats().Capture(rec)
 	// Chat delivery follows the result stream. Observability may settle later
 	// or out of order, but must never delay or reorder user-facing replies.
-	s.deliver(onFrame, rec)
+	rec = deliverReply(onFrame, rec, s.takeReply(rec.UserUUID))
 	if rec.RunID == "" || !s.Stats().Capability("observe.run") {
 		s.completeTurn(rec)
 		return
 	}
-	id := fmt.Sprintf("obs-run-%d", time.Now().UnixNano())
-	pending := &pendingRun{turn: rec, runID: rec.RunID, requestID: id, done: make(chan struct{})}
+	id := "obs-run-" + uuid.NewString()
+	pending := &pendingRun{turn: rec, requestID: id, done: make(chan struct{})}
 	s.settleWG.Add(1)
 	s.obsMu.Lock()
-	s.registerPendingLocked(pending)
+	s.runByRequest[id] = pending
 	s.obsMu.Unlock()
 	if err := s.send(map[string]any{
 		"type": "control_request", "request_id": id,
@@ -95,44 +95,43 @@ func (s *Session) beginRunObservation(rec TurnRecord, onFrame Handler) {
 	}()
 }
 
-func (s *Session) deliver(onFrame Handler, rec TurnRecord) {
-	if onFrame == nil {
-		return
+func (s *Session) takeReply(id string) *replyDestination {
+	s.replyMu.Lock()
+	defer s.replyMu.Unlock()
+	reply := s.replies[id]
+	delete(s.replies, id)
+	return reply
+}
+
+func deliverReply(onFrame Handler, rec TurnRecord, reply *replyDestination) TurnRecord {
+	if rec.IsError && rec.ResultText == "" {
+		rec.ResultText = "执行出错，请稍后重试。"
 	}
-	text := rec.ResultText
-	if rec.IsError && text == "" {
-		text = "执行出错，请稍后重试。"
+	if reply != nil {
+		rec.Attachments = reply.attachments
+		reply.result <- rec
+		return rec
 	}
-	onFrame(true, text)
+	if onFrame != nil {
+		onFrame(true, rec.ResultText)
+	}
+	return rec
 }
 
 // settleRun folds one observation into the session stats and notifies the
-// observer. It is idempotent: only the first caller for a run wins. Both
-// indexes are dropped here so a late response finds nothing and is ignored.
+// observer. A timeout and a response can race. Only the caller that claims
+// this request may settle the turn, even when multiple turns share a run ID.
 func (s *Session) settleRun(pending *pendingRun, rec TurnRecord) {
 	s.obsMu.Lock()
-	current, ok := s.pendingRuns[pending.runID]
-	if !ok || current != pending {
+	if s.runByRequest[pending.requestID] != pending {
 		s.obsMu.Unlock()
 		return
 	}
-	delete(s.pendingRuns, pending.runID)
-	if s.runByRequest[pending.requestID] == pending {
-		delete(s.runByRequest, pending.requestID)
-	}
-	delete(s.ctxPollIDs, pending.requestID)
+	delete(s.runByRequest, pending.requestID)
 	s.obsMu.Unlock()
 	defer s.settleWG.Done()
 	s.completeTurn(rec)
 	close(pending.done) // Only the caller that removed the pending entry reaches here.
-}
-
-// registerPendingLocked indexes a pending observation under both its run and
-// its request so either correlation path settles exactly once.
-func (s *Session) registerPendingLocked(p *pendingRun) {
-	s.pendingRuns[p.runID] = p
-	s.runByRequest[p.requestID] = p
-	s.markRequestLocked(p.requestID)
 }
 
 // markRequestLocked registers a host-issued observation request. obsMu guards
@@ -166,7 +165,6 @@ func (s *Session) completeTurn(rec TurnRecord) TurnRecord {
 func (s *Session) applyObservedResponse(requestID string, body json.RawMessage) {
 	s.obsMu.Lock()
 	pending, ok := s.runByRequest[requestID]
-	delete(s.runByRequest, requestID)
 	s.obsMu.Unlock()
 	if !ok {
 		return
@@ -330,5 +328,5 @@ func observedToolActivities(tools []observedTool, fallback time.Time, fallbackEn
 func (s *Session) pendingRunCount() int {
 	s.obsMu.Lock()
 	defer s.obsMu.Unlock()
-	return len(s.pendingRuns)
+	return len(s.runByRequest)
 }

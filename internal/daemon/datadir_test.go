@@ -1,4 +1,4 @@
-package main
+package daemon
 
 import (
 	"os"
@@ -14,7 +14,7 @@ func TestDataDirUnderHome(t *testing.T) {
 	t.Setenv("WECOM_DATA_DIR", "")
 
 	got := dataDir()
-	want := filepath.Join(home, ".wecom-bot")
+	want := filepath.Join(home, ".nekodispatch")
 	if got != want {
 		t.Fatalf("dataDir = %q, want %q", got, want)
 	}
@@ -58,7 +58,7 @@ func TestStatsDirHonoursExplicitFlag(t *testing.T) {
 	if got := statsDir(config{statsDir: explicit}); got != explicit {
 		t.Fatalf("statsDir = %q, want the explicit value %q", got, explicit)
 	}
-	if got := statsDir(config{}); got != filepath.Join(home, ".wecom-bot") {
+	if got := statsDir(config{}); got != filepath.Join(home, ".nekodispatch") {
 		t.Fatalf("statsDir default = %q", got)
 	}
 }
@@ -76,5 +76,23 @@ func TestDataDirCreatable(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); err != nil {
 		t.Fatalf("stat %q: %v", dir, err)
+	}
+}
+
+func TestRenamePreservesLegacyDeploymentAndHonoursOverride(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("WECOM_DATA_DIR", "")
+	legacy := filepath.Join(home, ".wecom-bot")
+	if err := os.Mkdir(legacy, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if got := dataDir(); got != legacy {
+		t.Fatal("lost old deployment", got)
+	}
+	t.Setenv("WECOM_DATA_DIR", "legacy-path")
+	t.Setenv("NEKODISPATCH_DATA_DIR", "current-path")
+	if got := dataDir(); got != filepath.Join(home, "current-path") {
+		t.Fatal(got)
 	}
 }

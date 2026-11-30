@@ -2,11 +2,11 @@ package router
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 const sessionMapFile = ".wecom-sessions.json" // chatID → session_id 映射
@@ -54,6 +54,9 @@ func (r *Router) readSessionMapLocked() map[string]string {
 			return nil
 		}
 		return out
+	} else if !os.IsNotExist(err) {
+		log.Printf("[router] 读取会话映射失败: %v", err)
+		return nil
 	}
 	if r.opts.DataDir == "" {
 		return map[string]string{}
@@ -64,8 +67,12 @@ func (r *Router) readSessionMapLocked() map[string]string {
 		return map[string]string{}
 	}
 	data, err := os.ReadFile(legacy)
-	if err != nil {
+	if os.IsNotExist(err) {
 		return map[string]string{}
+	}
+	if err != nil {
+		log.Printf("[router] 读取旧会话映射失败: %v", err)
+		return nil
 	}
 	out := map[string]string{}
 	if json.Unmarshal(data, &out) != nil {
@@ -114,51 +121,42 @@ func (r *Router) saveSessionMapLocked(path string, m map[string]string) error {
 	return os.Rename(tmpName, path)
 }
 
-// SessionOwners returns the inverse of the chat → session map: session_id →
-// chat_id, with the ids exactly as stored.
-//
-// Callers must not compare these ids against NekoCode's run directory names.
-// The map holds the bot session id ("20261017T152541-334860792") while the run
-// recorder names its directory with its own id for the same process
-// ("20261017T152541-332726342Z"); only the UTC second matches. RebuildTurns
-// reduces both sides to that second before matching.
-func (r *Router) SessionOwners() map[string]string {
+// SessionBindings returns a fresh route-to-session snapshot from the durable map.
+func (r *Router) SessionBindings() (map[string]string, error) {
 	r.persistMu.Lock()
 	defer r.persistMu.Unlock()
-	byChat := r.readSessionMapLocked()
-	if len(byChat) == 0 {
-		return nil
+	m := r.readSessionMapLocked()
+	if m == nil {
+		return nil, errors.New("会话映射无法读取，请检查后重试")
 	}
+	return m, nil
+}
+
+// SessionOwners is used for history recovery. An empty owner marks a
+// conflicting binding so neither exact nor legacy timestamp matching guesses.
+func (r *Router) SessionOwners() map[string]string {
+	byChat, _ := r.SessionBindings()
 	owners := make(map[string]string, len(byChat))
 	for chatID, sessionID := range byChat {
-		if sessionID != "" {
+		if sessionID == "" {
+			continue
+		}
+		if _, exists := owners[sessionID]; exists {
+			owners[sessionID] = ""
+		} else {
 			owners[sessionID] = chatID
 		}
 	}
 	return owners
 }
 
-// resumeTargetExists reports whether NekoCode still has the session snapshot
-// that --resume would load. NekoCode deletes a session that never produced
-// conversation history, while the bot records the announced id immediately, so
-// a dangling id is expected rather than exceptional.
-func (r *Router) resumeTargetExists(id string) bool {
-	if r.opts.NekocodeSessionsDir == "" {
-		// No way to verify: let NekoCode decide.
-		return true
-	}
-	if strings.TrimSpace(id) == "" || filepath.Base(id) != id || strings.ContainsAny(id, `/\`) {
-		return false
-	}
-	_, err := os.Stat(filepath.Join(r.opts.NekocodeSessionsDir, id, "session.json"))
-	return err == nil
-}
+// BoundSession returns the durable route binding even when the observation
+// index has no rows (for example after restoring an old installation).
+func (r *Router) BoundSession(key string) (string, error) { return r.loadSessionID(key) }
 
-// loadSessionID 读取 chatID 上次使用的 session_id。
-func (r *Router) loadSessionID(chatID string) string {
-	r.persistMu.Lock()
-	defer r.persistMu.Unlock()
-	return r.readSessionMapLocked()[chatID]
+func (r *Router) loadSessionID(chatID string) (string, error) {
+	m, err := r.SessionBindings()
+	return m[chatID], err
 }
 
 // saveSessionID 记录（或传空清除）chatID 的 session_id。

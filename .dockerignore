@@ -1,3 +1,9 @@
 .git
 workspace
 *.md
+data
+.env
+/.nekocode/
+/attachments-*/
+/nekodispatch
+/nekodispatch.exe

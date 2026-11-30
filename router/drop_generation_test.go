@@ -2,7 +2,7 @@ package router
 
 import (
 	"testing"
-	"wecom-bot/session"
+	"nekodispatch/session"
 )
 
 func TestFailedOldSendDoesNotDropReplacement(t *testing.T) {

@@ -33,7 +33,7 @@ func TestSessionMapMigratesToDataDir(t *testing.T) {
 
 	r := New(Options{WorkDirBase: legacyDir, DataDir: dataDir}, nil)
 
-	if got := r.loadSessionID("chat-a"); got != "sess-1" {
+	if got, err := r.loadSessionID("chat-a"); err != nil || got != "sess-1" {
 		t.Fatalf("loadSessionID = %q, want sess-1", got)
 	}
 
@@ -75,7 +75,7 @@ func TestSessionMapDataDirWins(t *testing.T) {
 	}
 
 	r := New(Options{WorkDirBase: legacyDir, DataDir: dataDir}, nil)
-	if got := r.loadSessionID("chat"); got != "new-session" {
+	if got, err := r.loadSessionID("chat"); err != nil || got != "new-session" {
 		t.Fatalf("loadSessionID = %q, want the data dir value", got)
 	}
 }
@@ -133,7 +133,19 @@ func TestSessionMapLegacyWithoutDataDir(t *testing.T) {
 	if got["chat"] != "sess-1" {
 		t.Fatalf("map = %v", got)
 	}
-	if got := r.loadSessionID("chat"); got != "sess-1" {
+	if got, err := r.loadSessionID("chat"); err != nil || got != "sess-1" {
 		t.Fatalf("loadSessionID = %q", got)
+	}
+}
+
+func TestAmbiguousBindingDoesNotChooseAnOwner(t *testing.T) {
+	dir := t.TempDir()
+	writeLegacyMap(t, dir, map[string]string{"one": "shared", "two": "shared", "three": "shared", "independent": "own"})
+	r := New(Options{DataDir: dir}, nil)
+	if owner := r.SessionOwners()["shared"]; owner != "" {
+		t.Errorf("rebuild assigned shared history to %q", owner)
+	}
+	if owner := r.SessionOwners()["own"]; owner != "independent" {
+		t.Errorf("lost independent owner %q", owner)
 	}
 }

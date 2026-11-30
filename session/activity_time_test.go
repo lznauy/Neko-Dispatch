@@ -48,3 +48,33 @@ func TestObservedToolActivitiesFallsBackToTurnBounds(t *testing.T) {
 		t.Fatalf("fallback time = %v, want turn finish", acts[0].At)
 	}
 }
+
+func TestLiveToolSnapshotTracksCurrentTurn(t *testing.T) {
+	stats := NewStats()
+	stats.Send("one")
+	changed := stats.WatchActivity()
+	stats.ToolStarted("call", "read", "a.txt")
+	select {
+	case <-changed:
+	default:
+		t.Fatal("tool start did not notify activity listeners")
+	}
+	before := stats.Snapshot("chat")
+	changed = stats.WatchActivity()
+	stats.ToolFinished("call", false)
+	select {
+	case <-changed:
+	default:
+		t.Fatal("tool completion did not notify activity listeners")
+	}
+	after := stats.Snapshot("chat")
+	if len(before.Current.Activities) != 1 || !before.Current.Activities[0].InProgress ||
+		len(after.Current.Activities) != 1 || after.Current.Activities[0].InProgress {
+		t.Fatal("expected independent running and completed copies of the same tool")
+	}
+	stats.Finish(TurnRecord{UserUUID: "one"})
+	stats.Send("two")
+	if snap := stats.Snapshot("chat"); len(snap.Current.Activities) != 0 || len(snap.Last.Activities) != 1 {
+		t.Fatal("previous turn activities leaked into the active turn")
+	}
+}
