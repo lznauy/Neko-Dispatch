@@ -329,8 +329,13 @@ function overviewDates(initial, latest) {
     const right = Math.min(latest, from + timelineSpan);
     useOverviewWindow({from:right-timelineSpan, to:right}, {from,to});
   };
-  $('button[type="button"]',dialog).onclick = () => dialog.close();
-  dialog.onclose = () => dialog.remove();
+  const close = () => dialog.close();
+  $('button[type="button"]',dialog).onclick = close;
+  window.addEventListener('hashchange', close, {once:true});
+  dialog.onclose = () => {
+    window.removeEventListener('hashchange', close);
+    dialog.remove();
+  };
   document.body.append(dialog); dialog.showModal();
 }
 

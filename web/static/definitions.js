@@ -65,14 +65,23 @@ function roleDirectory(roles, catalog, writable) {
       <button type="button" class="card-action" data-role-edit="${i}">编辑运行配置</button>
       <button type="button" class="card-action" data-role-delete="${i}">移除运行配置</button>`:'';
     const actions=writable && !delegate && (manifest || template || edit) ? `<details class="role-more" name="role-actions">
-      <summary aria-label="${name} 的更多操作" title="角色操作"><span aria-hidden="true">···</span></summary>
+      <summary aria-label="${name} 的更多操作" title="角色操作">
+        <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" focusable="false">
+          <circle cx="4" cy="10" r="1.75"/><circle cx="10" cy="10" r="1.75"/><circle cx="16" cy="10" r="1.75"/>
+        </svg>
+      </summary>
       <div>${manifest}${template}${profile}${edit}</div></details>`:'';
     return `<li class="role-row">
-      <div class="role-name"><strong>${name}</strong>${status?'<span class="role-status">'+status+'</span>':''}</div>${actions}
-      ${role.package?'<code class="role-package-id">'+esc(role.package)+'</code>':''}
-      ${note?'<p class="role-description">'+esc(note)+'</p>':''}
-      ${role.instruction?'<details class="role-duties-note"><summary>角色职责</summary><p>'+esc(role.instruction)+'</p></details>':''}
-      ${settings.length?'<div class="role-settings">'+settings.map(x=>'<span>'+x+'</span>').join('')+'</div>':''}</li>`;
+      <div class="role-identity">
+        <div class="role-name"><strong>${name}</strong>${status?'<span class="role-status">'+status+'</span>':''}</div>
+        ${role.package?'<code class="role-package-id">'+esc(role.package)+'</code>':''}
+      </div>
+      ${note || role.instruction || settings.length ? `<div class="role-info">
+        ${note?'<p class="role-description">'+esc(note)+'</p>':''}
+        ${role.instruction?'<details class="role-duties-note"><summary>角色职责</summary><p>'+esc(role.instruction)+'</p></details>':''}
+        ${settings.length?'<div class="role-settings">'+settings.map(x=>'<span>'+x+'</span>').join('')+'</div>':''}
+      </div>` : ''}
+      ${actions}</li>`;
   }
   const sections=Object.entries(groups).filter(([,items])=>items.length).map(([label,items])=>{
     items.sort(({role:a},{role:b})=>Number(b.id==='default')-Number(a.id==='default') || a.name.localeCompare(b.name,'zh-CN'));
@@ -80,7 +89,7 @@ function roleDirectory(roles, catalog, writable) {
     const configurations=items.filter(({role,i})=>i!==undefined && role.id!=='default').length;
     const counts=[packagesInGroup.size+' 个角色包',configurations+' 项配置'].join(' · ');
     return `<section class="role-section"><h3>${label}<span title="${counts}" aria-label="${items.length} 个角色，${counts}">${items.length}</span></h3>
-      <ul class="role-list${label==='系统角色'?' role-list-system':''}">${items.map(renderRow).join('')}</ul></section>`;
+      <ul class="role-list">${items.map(renderRow).join('')}</ul></section>`;
   });
   return sections.length ? '<div class="role-directory">'+sections.join('')+'</div>' : '';
 }

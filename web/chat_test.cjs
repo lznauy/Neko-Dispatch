@@ -2,6 +2,65 @@ const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {dashboard} = require('./test_dom.cjs');
 
+test('catalog failure preserves the saved model and only enables actionable role choices', () => {
+  const d = dashboard();
+  d.app.innerHTML = ['chat-role','role-current','role-status','chat-model','model-current','model-default','model-status','chat-send']
+    .map(id => '<span id="'+id+'"></span>').join('');
+  const panel = d.app;
+  const role = panel.querySelector('#chat-role'), model = panel.querySelector('#chat-model');
+  role.options = [{value:'', text:'默认 Agent'}];
+  role.selectedOptions = role.options;
+  role.parentElement = {}; model.parentElement = {};
+  panel.classList = {toggle(){}};
+  panel.querySelector('#model-status').classList = {toggle(){}};
+  panel.roleChoicesReady = true;
+  panel.modelError = panel.roleError = '目录读取失败';
+  d.context.panel = panel;
+  d.run('state.detail={chatId:"one",card:{id:"task"},conversations:[{key:"one"}],modelPreference:"test/saved-model"}; chatThreads.set("task/one",{})');
+  d.run('updateRolePicker(panel,state.detail); updateModelPicker(panel,state.detail)');
+  assert.equal(role.disabled,true);
+  assert.equal(model.disabled,true);
+  assert.equal(panel.querySelector('#model-current').textContent,'test/saved-model');
+  assert.match(model.innerHTML,/test\/saved-model/);
+  assert.equal(panel.querySelector('#chat-send').disabled,false);
+  role.options.push({value:'custom', text:'已保存角色'});
+  d.run('updateRolePicker(panel,state.detail)');
+  assert.equal(role.disabled,false);
+  panel.catalog = {active:'test/default', models:[{name:'test/default',model:'default'}]};
+  d.run('state.detail.roleModel="role-fixed"; updateModelPicker(panel,state.detail)');
+  assert.equal(model.disabled,true);
+  assert.equal(panel.querySelector('#model-current').textContent,'role-fixed');
+  assert.equal(panel.querySelector('#model-status').textContent,'由角色指定');
+  d.run('state.detail.roleModel=""; updateModelPicker(panel,state.detail)');
+  assert.equal(model.disabled,false);
+});
+
+test('pasted images share the attachment limit and upload with the draft', async () => {
+  let upload;
+  const d = dashboard((path, options) => { upload = options.body; return {reply:'收到'}; });
+  Object.assign(d.context, {File, FormData});
+  d.run('state.detail = {chatId:"one",card:{id:"task",key:"one",source:"dashboard"},chatEnabled:true,turnsList:[]}; paintDetail(false)');
+  const input = d.app.querySelector('#chat-input');
+  const picker = d.app.querySelector('#attach-input');
+  const photo = new File(['photo'], 'photo.png', {type:'image/png'});
+  const item = {kind:'file',type:photo.type,getAsFile:()=>photo};
+  const paste = (files, items, text = '') => {
+    let handled = false;
+    input.onpaste({clipboardData:{files,items,getData:()=>text},preventDefault(){handled=true;}});
+    return handled;
+  };
+  picker.files = [new File(['notes'], 'notes.txt')]; picker.onchange();
+  assert.equal(paste([], [], '普通文本'),false);
+  assert.equal(paste([photo], [item]),true);
+  assert.equal(paste([], [item], '配图说明'),false);
+  assert.equal(paste(Array(6).fill(photo), []),true);
+  assert.match(d.app.querySelector('#attach-status').textContent,/最多发送 8 个附件/);
+  input.value = '配图说明';
+  await d.app.querySelector('#chat-form').onsubmit({preventDefault(){}});
+  assert.equal(upload.get('text'),'配图说明');
+  assert.deepEqual(upload.getAll('files').map(f=>f.name),['notes.txt','photo.png','photo.png']);
+});
+
 test('card chat survives SSE repaints and routes a late response to its own chat', async () => {
   let finish;
   const requests = [];

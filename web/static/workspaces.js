@@ -148,7 +148,7 @@ async function renderWorkspaces(id = '') {
     const add = data.writable ? '<button type="button" class="card-action catalog-create" id="new-workspace">＋ 添加自定义工作区</button>' : '';
     const list = workspaces => '<ul class="panel project-list">'+workspaces.map(w => `<li><a class="project-row" href="#/workspaces/${encodeURIComponent(w.id)}">
       <span class="project-identity"><strong>${esc(w.name)}</strong><code>${esc(w.path)}</code></span>
-      <span class="project-count">${(data.tasks[w.id] || []).length} 个任务</span><span class="project-next" aria-hidden="true">›</span></a></li>`).join('')+'</ul>';
+      <span class="project-count">${(data.tasks[w.id] || []).length} 个任务</span></a></li>`).join('')+'</ul>';
     const custom = data.workspaces.filter(w => w.origin !== 'default');
     const defaults = data.workspaces.filter(w => w.origin === 'default');
     const customSection = `<section class="workspace-category"><h2>自定义工作区 <span class="page-count">${custom.length}</span></h2>
@@ -163,7 +163,7 @@ async function renderWorkspaces(id = '') {
   }
   const tasks = data.tasks[project.id] || [];
   const actions = data.writable && project.origin!=='default' ? '<button type="button" class="card-action catalog-create" id="workspace-task">＋ 新建任务</button>' : '';
-  const rows = tasks.map(t => `<li><a class="project-row" href="#/session/${encodeURIComponent(t.key)}"><strong>${esc(t.title)}</strong><span class="project-next" aria-hidden="true">›</span></a></li>`).join('');
+  const rows = tasks.map(t => `<li><a class="project-row" href="#/session/${encodeURIComponent(t.key)}"><strong>${esc(t.title)}</strong></a></li>`).join('');
   app.innerHTML = pageHeading(project.name,back) + `<div class="project-location"><span>项目目录</span><code>${esc(project.path)}</code></div>
     <section class="project-group" aria-labelledby="workspace-tasks-heading">
       <header class="section-heading">

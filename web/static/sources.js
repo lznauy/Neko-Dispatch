@@ -10,7 +10,7 @@ function sourceChoices(title,trigger,choices) {
   const dialog=document.createElement('dialog');
   dialog.className='card-dialog source-picker';dialog.setAttribute('aria-label',title);
   dialog.innerHTML='<header><h2>'+esc(title)+'</h2><button class="card-action" data-close>取消</button></header>'+
-    choices.map(([label,note],i)=>'<button type="button" class="source-choice" data-choice="'+i+'"><span><strong>'+esc(label)+'</strong><small>'+esc(note)+'</small></span><span aria-hidden="true">›</span></button>').join('');
+    choices.map(([label,note],i)=>'<button type="button" class="source-choice" data-choice="'+i+'"><span><strong>'+esc(label)+'</strong><small>'+esc(note)+'</small></span></button>').join('');
   let chosen;
   const close=()=>dialog.close();
   $('[data-close]',dialog).onclick=close;

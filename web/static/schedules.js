@@ -95,8 +95,8 @@ function openScheduleCalendar(trigger, value, commit) {
   panel.innerHTML = `<h2 id="schedule-calendar-title">选择日期和时间</h2>
     <div class="calendar-month">
       <strong aria-live="polite"></strong>
-      <button type="button" data-prev aria-label="上个月">‹</button>
-      <button type="button" data-next aria-label="下个月">›</button>
+      <button type="button" data-prev aria-label="上个月"></button>
+      <button type="button" data-next aria-label="下个月"></button>
     </div>
     <div class="calendar-week" aria-hidden="true">${[...'一二三四五六日'].map(day=>'<span>'+day+'</span>').join('')}</div>
     <div class="calendar-days" role="group" aria-label="日期"></div>

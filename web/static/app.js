@@ -182,9 +182,22 @@ function route() {
   state.route = hash;
   document.querySelectorAll('.topbar [data-tab]').forEach((a) => {
     // A turn page belongs to the turns tab; a session page to the sessions tab.
-    a.classList.toggle('active', a.dataset.tab === tab
+    const selected = a.dataset.tab === tab
       || (['session','execution','executions'].includes(tab) && a.dataset.tab === 'sessions')
-      || ((tab === 'turn' || tab === 'failed-turns') && a.dataset.tab === 'turns'));
+      || ((tab === 'turn' || tab === 'failed-turns') && a.dataset.tab === 'turns');
+    a.classList.toggle('active', selected);
+    if (!selected) {
+      a.removeAttribute('aria-current');
+      return;
+    }
+    if (a.hasAttribute('aria-current')) return;
+    a.setAttribute('aria-current', 'page');
+    const nav = a.parentElement;
+    if (nav.scrollWidth > nav.clientWidth) {
+      const tabRect = a.getBoundingClientRect(), navRect = nav.getBoundingClientRect();
+      if (tabRect.left < navRect.left) nav.scrollLeft += tabRect.left - navRect.left;
+      else if (tabRect.right > navRect.right) nav.scrollLeft += tabRect.right - navRect.right;
+    }
   });
   if (state.detailChat && (tab !== 'session' || !id || decodeURIComponent(id) !== state.detailChat)) {
     const reader = chatThreads.get($('#app').dataset.chat);
@@ -280,7 +293,7 @@ function detailChanged(next) {
   if (next.workspacePath !== prev.workspacePath || next.card?.workspace?.id !== prev.card?.workspace?.id ||
       next.chatEnabled !== prev.chatEnabled) return true;
   if (next.roleSelectionEnabled !== prev.roleSelectionEnabled) return true;
-  if (next.modelPreference !== prev.modelPreference || next.modelSelectionEnabled !== prev.modelSelectionEnabled) return true;
+  if (next.modelPreference !== prev.modelPreference || next.modelSelectionEnabled !== prev.modelSelectionEnabled || next.roleModel !== prev.roleModel) return true;
   if (next.cardWriteHint !== prev.cardWriteHint || next.cardManagement !== prev.cardManagement) return true;
   if (next.externalEnabled !== prev.externalEnabled || JSON.stringify(next.executions) !== JSON.stringify(prev.executions)) return true;
   if (JSON.stringify(next.conversations) !== JSON.stringify(prev.conversations) || next.card?.id !== prev.card?.id || next.card?.deleting !== prev.card?.deleting || next.sessionId !== prev.sessionId || next.snapshotState !== prev.snapshotState ||
@@ -1016,7 +1029,8 @@ function paintDetail(liveOnly) {
   if (d.chatEnabled || turns.length) {
     // SSE refreshes the metrics every second. Leave the form mounted so a
     // repaint never interrupts focus, text selection or IME composition.
-    if (!$('#detail-panels', app) || app.dataset.chat !== chatThreadKey(d.chatId, d.card?.id) || !!$('#chat-form', app) !== !!d.chatEnabled || !!$('#chat-role', app) !== !!(d.roleSelectionEnabled && d.chatEnabled)) {
+    if (!$('#detail-panels', app) || app.dataset.chat !== chatThreadKey(d.chatId, d.card?.id) || !!$('#chat-form', app) !== !!d.chatEnabled ||
+        !!$('#chat-role', app) !== !!(d.roleSelectionEnabled && d.chatEnabled) || !!$('#chat-model', app) !== !!(d.modelSelectionEnabled && d.chatEnabled)) {
       app.innerHTML = '<div id="detail-summary"></div><div id="detail-chat"></div><div id="detail-panels"></div>';
       app.dataset.chat = chatThreadKey(d.chatId, d.card?.id);
       mountChat($('#detail-chat', app), d.chatId, d.card?.id, d.modelSelectionEnabled && d.chatEnabled, d.chatEnabled, d.roleSelectionEnabled && d.chatEnabled);
@@ -1176,7 +1190,7 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
       <div class="chat-messages" id="chat-log" role="log" aria-label="对话记录" aria-live="polite" tabindex="0"></div>
     </div></section>
     ${writable ? `<form id="chat-form" class="panel chat-compose" aria-label="发送消息">
-      <textarea id="chat-input" aria-label="消息内容" placeholder="输入要发给 NekoCode 的消息…" rows="2"></textarea>
+      <textarea id="chat-input" aria-label="消息内容" placeholder="${cardId ? '输入消息，或直接粘贴图片…' : '输入要发给 NekoCode 的消息…'}" rows="2"></textarea>
       ${cardId ? '<div class="attach-list" id="attach-list"></div><div id="attach-status" role="status"></div>' : ''}
       <div class="chat-actions">
         ${cardId ? `<button type="button" id="attach-pick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5L13.6 2.4a4 4 0 0 1 5.7 5.7l-10 10a2 2 0 0 1-2.8-2.8l9.2-9.2"/></svg>附件</button>
@@ -1224,14 +1238,34 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
   };
   if (picker) {
     $('#attach-pick', panel).onclick = () => picker.click();
-    picker.onchange = () => {
-      const files = thread.files.concat(Array.from(picker.files));
-      picker.value = '';
+    const addFiles = incoming => {
+      const files = thread.files.concat(incoming);
       const error = files.length > 8 ? '一次最多发送 8 个附件' :
         files.some(file => file.size > 20 * 1024 ** 2) ? '单个附件上限 20 MiB' :
         files.reduce((n, file) => n + file.size, 0) > 32 * 1024 ** 2 ? '附件合计上限 32 MiB' : '';
       $('#attach-status', panel).textContent = error;
       if (!error) { thread.files = files; paintFiles(); }
+    };
+    picker.onchange = () => {
+      addFiles(Array.from(picker.files));
+      picker.value = '';
+    };
+    input.onpaste = event => {
+      const data = event.clipboardData;
+      if (!data) return;
+      let images = Array.from(data.files || []).filter(file => file.type.startsWith('image/'));
+      if (!images.length) {
+        images = Array.from(data.items || [])
+          .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+          .map(item => item.getAsFile()).filter(Boolean);
+      }
+      if (!images.length) return;
+      if (!data.getData('text/plain')) event.preventDefault();
+      addFiles(images.map(file => {
+        if (file.name) return file;
+        const ext = file.type.slice(6).split('+')[0].replace(/[^a-z0-9]/gi, '');
+        return new File([file], '粘贴图片' + (ext ? '.' + ext : ''), {type:file.type});
+      }));
     };
     paintFiles();
   }
@@ -1317,7 +1351,8 @@ function updateRolePicker(panel,detail,live) {
   const current=select.selectedOptions[0]?.text || label;
   $('#role-current',panel).textContent=current;
   const busy=thread.pending || ['starting','running','waiting'].includes(live?.state);
-  select.disabled=!panel.roleChoicesReady || busy || !!thread.changingRole || !!thread.changingModel;
+  const hasAlternative=panel.roleChoicesReady && Array.from(select.options).some(o=>!o.disabled && o.value!==id);
+  select.disabled=!hasAlternative || busy || !!thread.changingRole || !!thread.changingModel;
   select.parentElement.title=busy?'本轮结束后可切换角色':current;
   panel.classList.toggle('saving-role',!!thread.changingRole);
   select.setAttribute('aria-busy',String(!!thread.changingRole));
@@ -1349,7 +1384,8 @@ function mountRolePicker(panel,detail) {
       const role=await mutateCard('/api/sessions/'+encodeURIComponent(chatId)+'/role','PUT',{cardId:card.id,roleId});
       if(state.detail?.chatId===chatId && state.detail.card?.id===card.id){
         const conv=state.detail.conversations.find(c=>c.key===chatId);
-        if(conv)Object.assign(conv,role);
+        if(conv)Object.assign(conv,{roleId:role.roleId,roleName:role.roleName});
+        state.detail.roleModel=role.roleModel || '';
         state.settingsRevision=(state.settingsRevision || 0)+1;
       }
     } catch(err){panel.roleError=err.message;}
@@ -1365,8 +1401,12 @@ function updateModelPicker(panel, detail, live) {
   const preference = detail.modelPreference || '';
   const busy = thread.pending || live?.state === 'running' || live?.state === 'waiting';
   const current = $('#model-current', panel);
-  $('#model-default', panel).hidden = !panel.catalog || !!preference;
-  if (panel.catalog) {
+  $('#model-default', panel).hidden = !panel.catalog || !!preference || !!detail.roleModel;
+  if (detail.roleModel) {
+    current.textContent = detail.roleModel;
+    paintHTML(select, `<option>${esc(detail.roleModel)}</option>`);
+    select.title = detail.roleModel;
+  } else if (panel.catalog) {
     const groups = new Map();
     for (const option of panel.catalog.models) {
       const slash = option.name.indexOf('/');
@@ -1386,10 +1426,13 @@ function updateModelPicker(panel, detail, live) {
     select.title = key;
     current.textContent = missing ? shortName + '（已移除）' : shortName;
   } else {
-    current.textContent = panel.modelError ? '模型不可用' : '读取模型…';
+    current.textContent = preference || (panel.modelError ? '模型列表不可用' : '读取模型…');
+    select.title = preference;
+    paintHTML(select, `<option>${esc(current.textContent)}</option>`);
   }
-  select.disabled = !panel.catalog || busy || !!thread.changingRole || !!thread.changingModel;
-  note.textContent = thread.changingModel ? '正在切换模型…' : panel.modelError || '';
+  select.disabled = !!detail.roleModel || !panel.catalog || busy || !!thread.changingRole || !!thread.changingModel;
+  note.textContent = detail.roleModel ? '由角色指定' : thread.changingModel ? '正在切换模型…' : panel.modelError || '';
+  note.classList.toggle('role-model-note',!!detail.roleModel);
   select.parentElement.title = busy ? '本轮完成后可更换模型' : select.title || '选择模型';
   $('#chat-send', panel).disabled = !!(thread.pending || thread.changingRole || thread.changingModel);
 }
@@ -1405,8 +1448,8 @@ function mountModelPicker(panel, detail) {
     panel.catalog = catalog;
     repaint();
   }).catch(err => {
-    panel.modelError = err.status === 501 ? '当前 NekoCode 版本不支持会话模型选择。' : '模型列表暂时不可用，重新打开对话可重试。';
-    select.options[0].textContent = '暂不可选';
+    panel.modelError = err.status === 501 ? '当前 NekoCode 版本不支持会话模型选择。' :
+      err.status === 503 ? err.message : '暂时无法读取模型列表。';
     repaint();
   });
   select.onchange = async () => {

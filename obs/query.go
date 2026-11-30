@@ -447,6 +447,7 @@ func (s *Store) SessionDetail(ctx context.Context, chatID string, turnLimit int)
 type SessionDetail struct {
 	WorkspacePath         string                    `json:"workspacePath,omitempty"`
 	ModelPreference       string                    `json:"modelPreference,omitempty"`
+	RoleModel             string                    `json:"roleModel,omitempty"`
 	RoleSelectionEnabled  bool                      `json:"roleSelectionEnabled,omitempty"`
 	ModelSelectionEnabled bool                      `json:"modelSelectionEnabled,omitempty"`
 	CardWriteHint         string                    `json:"cardWriteHint,omitempty"`

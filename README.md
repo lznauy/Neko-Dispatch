@@ -6,22 +6,38 @@ NekoDispatch 是一个自托管的 NekoCode 任务管理后台。你可以在浏
 
 ## 在本机跑起来
 
-先为运行服务的账户配置好 NekoCode 和可用模型。NekoDispatch 优先从 `PATH` 查找 `nekocode-headless`，也支持带 headless 模式的 `nekocode-tui`。使用其他安装路径时，可通过 `NEKOCODE_BIN` 指定可执行文件。
+先为运行服务的账户配置好 NekoCode 和可用模型。推荐使用 `nekocode-headless`，可用 `nekocode-headless role list --json` 和 `nekocode-headless model list --json` 确认角色和模型都能读取。使用其他安装路径时，可通过 `NEKOCODE_BIN` 指定兼容的可执行文件。
 
-在仓库根目录用 Go 1.26 或更高版本编译，启动一个可写的本地后台。首次体验只需要浏览器和 NekoCode，无需企微账号。
+### 一键安装（Linux / macOS）
+
+在终端执行以下命令。脚本会根据系统和架构（amd64 或 arm64）下载最新发布版的 NekoDispatch，默认安装到 `/usr/local/bin`。
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lznauy/wecom-bot/main/install.sh | sh
+```
+
+需要固定版本时，在命令末尾将 `| sh` 换成 `| sh -s -- v0.3.2`。安装后，运行以下命令启动可写的本地后台。
+
+```sh
+nekodispatch -obs-addr 127.0.0.1:8766 -obs-chat
+```
+
+### 从源码运行
+
+在仓库根目录使用 Go 1.26 或更高版本编译并启动。
 
 ```sh
 go build -o nekodispatch .
 ./nekodispatch -obs-addr 127.0.0.1:8766 -obs-chat
 ```
 
-打开 [本机管理后台](http://127.0.0.1:8766/)。
+### 创建第一个任务
+
+打开 [本机管理后台](http://127.0.0.1:8766/)。首次体验只需要浏览器和 NekoCode，无需企微账号。
 
 1. 在「工作区 → 添加自定义工作区」选择一个项目目录。只想临时试用时，可以跳过这一步。
 2. 在「任务 → 新建任务」填写名称，先选工作区，再选对话角色。临时任务选「默认工作区」，系统会为它分配专属目录。
 3. 在初始对话里发送「读一下当前目录，告诉我这个项目怎么启动」。可以在原对话继续追问，也可以在同一任务里新开对话，用独立的上下文处理另一件事。
-
-Linux 和 macOS 也可以从仓库运行 `sh install.sh` 安装已发布的二进制，然后用 `nekodispatch -obs-chat` 启动。安装目录和指定版本的用法见[安装脚本](install.sh)。
 
 ## 工作区、角色和模板怎么选
 

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"strings"
 	"time"
 )
@@ -54,6 +55,10 @@ func readCatalog(ctx context.Context, bin, project, kind string, dest any) error
 	if err := cmd.Run(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			return fmt.Errorf("请检查 NekoCode 配置及版本是否支持 %s list --json（退出码 %d）", kind, exit.ExitCode())
 		}
 		return fmt.Errorf("NekoCode %s list --json: %w", kind, err)
 	}

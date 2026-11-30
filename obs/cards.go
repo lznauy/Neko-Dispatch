@@ -138,7 +138,7 @@ func (s *Server) handleSetRole(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]string{"roleId": role.ID, "roleName": role.Name})
+	writeJSON(w, 200, map[string]string{"roleId": role.ID, "roleName": role.Name, "roleModel": role.Model})
 }
 
 func (s *Server) handleRenameCard(w http.ResponseWriter, r *http.Request) {

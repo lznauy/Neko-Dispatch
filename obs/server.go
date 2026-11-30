@@ -502,6 +502,14 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 			}
 			detail.Card = &c
 			detail.ModelSelectionEnabled = s.cardWrites() && s.actions.Models != nil && s.actions.SetModel != nil && !c.Deleting
+			if detail.ModelSelectionEnabled {
+				policy, err := s.cards.ConversationRolePackage(r.Context(), chatID, c.ID)
+				if err != nil {
+					writeError(w, 503, "无法读取角色模型")
+					return
+				}
+				detail.RoleModel = policy.Model
+			}
 			detail.ModelPreference, err = s.cards.ModelPreference(r.Context(), chatID, c.ID)
 			if err != nil {
 				writeError(w, 503, "无法读取对话模型")
