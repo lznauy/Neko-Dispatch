@@ -1,92 +1,106 @@
 # NekoDispatch
 
-NekoDispatch 是一个自托管的 NekoCode 任务管理后台。你可以在浏览器里选一个项目，让 Agent 阅读代码、修改文件或整理报告。企业微信消息、定时计划、Webhook、外部工单和其他 Agent 也可以发起任务。NekoCode 在部署机器上执行，NekoDispatch 负责把指令送到对应的项目，并保存对话、执行结果和投递状态。
+**English** · [简体中文](README.zh-CN.md) · [v0.3.3 release notes](docs/releases/v0.3.3.md)
 
-例如，你可以在某个仓库里让 Agent 根据最近七天的 Git 提交写一份周报。指令调好后，把它和执行角色存成模板，再建一个每七天运行一次的计划。之后每期周报都在同一张任务卡里，有各自的对话，也可以自动发到指定的企微私聊。
+NekoDispatch is a self-hosted task dashboard for NekoCode. Pick a repository in your browser and ask an agent to read code, edit files, or write a report. NekoCode runs on your host. Dispatch routes each request to its workspace and keeps the conversation, execution result, and delivery status together.
 
-## 在本机跑起来
+For example, ask an agent to write a weekly report from the last seven days of Git commits. Once the report looks right, save the prompt and role as a template and schedule it to run every week. Each report gets its own conversation on the same task card. You can also have Dispatch send it to a WeCom direct chat.
 
-先为运行服务的账户配置好 NekoCode 和可用模型。推荐使用 `nekocode-headless`，可用 `nekocode-headless role list --json` 和 `nekocode-headless model list --json` 确认角色和模型都能读取。使用其他安装路径时，可通过 `NEKOCODE_BIN` 指定兼容的可执行文件。
+![NekoDispatch overview showing a week of token usage, the busiest interval, and live task cards](docs/screenshots/overview.png)
 
-### 一键安装（Linux / macOS）
+*The overview uses sample data. Select a bar to see input tokens, output tokens, and completed turns for that interval.*
 
-在终端执行以下命令。脚本会根据系统和架构（amd64 或 arm64）下载最新发布版的 NekoDispatch，默认安装到 `/usr/local/bin`。
+## Quick start
+
+Install NekoCode and configure a model under the account that will run Dispatch. The recommended executable is `nekocode-headless`. If you installed it elsewhere, set `NEKOCODE_BIN` to its path. [NekoCode repository](https://github.com/lznauy/NekoCode)
+
+```sh
+nekocode-headless role list --json
+nekocode-headless model list --json
+```
+
+Once both commands list the available roles and models, choose one of the following ways to start Dispatch.
+
+### Install a release on Linux or macOS
+
+The installer downloads the latest release for amd64 or arm64 and installs it in `/usr/local/bin` by default.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/lznauy/wecom-bot/main/install.sh | sh
-```
-
-需要固定版本时，在命令末尾将 `| sh` 换成 `| sh -s -- v0.3.2`。安装后，运行以下命令启动可写的本地后台。
-
-```sh
 nekodispatch -obs-addr 127.0.0.1:8766 -obs-chat
 ```
 
-### 从源码运行
+To pin a release, replace `| sh` with `| sh -s -- v0.3.3`, substituting the tag you want. The `-obs-chat` flag enables writes for this local dashboard.
 
-在仓库根目录使用 Go 1.26 或更高版本编译并启动。
+### Build from source
+
+From the repository root, use Go 1.26 or later.
 
 ```sh
 go build -o nekodispatch .
 ./nekodispatch -obs-addr 127.0.0.1:8766 -obs-chat
 ```
 
-### 创建第一个任务
+### Create your first task
 
-打开 [本机管理后台](http://127.0.0.1:8766/)。首次体验只需要浏览器和 NekoCode，无需企微账号。
+You only need a browser and a configured NekoCode runtime for this walkthrough. The dashboard opens in English. Use the language switch at the top right of the dashboard or sign-in page to select Simplified Chinese. This browser remembers your choice. [Open the local dashboard](http://127.0.0.1:8766/)
 
-1. 在「工作区 → 添加自定义工作区」选择一个项目目录。只想临时试用时，可以跳过这一步。
-2. 在「任务 → 新建任务」填写名称，先选工作区，再选对话角色。临时任务选「默认工作区」，系统会为它分配专属目录。
-3. 在初始对话里发送「读一下当前目录，告诉我这个项目怎么启动」。可以在原对话继续追问，也可以在同一任务里新开对话，用独立的上下文处理另一件事。
+1. To work on an existing project, open **Workspace → Add custom workspace** and select its directory. For a scratch task, skip this step.
+2. Open **Tasks → New task** and enter a name. Choose your workspace, then a role. Choose **Default workspace** to give the task its own directory.
+3. In the first conversation, ask “Read the current directory and tell me how to run this project.” Reply in the same conversation to follow up, or start another conversation on the card for a fresh context.
 
-## 工作区、角色和模板怎么选
+![A sample task conversation with the request, the agent’s weekly report, and the reply box](docs/screenshots/task-conversation.png)
 
-| 你要决定的事 | 在哪里设置 | 生效范围 |
+*The report draft and editorial review have separate conversations on this card. Both use the same workspace.*
+
+## Workspaces, roles, and templates
+
+| Choice | Where to set it | What it controls |
 | --- | --- | --- |
-| Agent 在哪个目录工作 | 新建任务时选**工作区** | 任务创建后固定使用这个目录。任务内的对话共享文件，各自保留聊天上下文。多个任务可以选择同一个自定义工作区。 |
-| 这段对话由谁执行 | 对话工具栏选**角色**和模型 | 先选工作区，才能列出其中的项目角色。对话空闲时可切换角色或模型，下一轮使用新选择。 |
-| 哪条指令需要反复执行 | 在「模板与角色」建**任务模板** | 模板保存任务指令和一个可独立运行的全局角色。可手动运行，也可由定时计划或消息、事件规则引用。入队时记录模板版本，日后能查到当时用的指令。 |
-| 谁发来请求、什么时候执行 | 在「触发与连接」设置**连接**和**触发规则** | 连接保存机器人或业务系统的接入信息。规则决定哪些消息或事件创建任务、用哪个工作区和指令。仅在后台运行的定时计划可独立创建。 |
+| Workspace | New task | The directory where the agent works. Conversations on a task share files and keep separate chat histories. Several tasks can use the same custom workspace. |
+| Role and model | Conversation toolbar | Choose a workspace first to discover its project roles. Switch roles or models while the conversation is idle to apply the change on the next turn. |
+| Task template | Templates and roles | Save a prompt with a global role that can run independently. Run it manually or reference it from a schedule or event rule. Dispatch records the template version when it queues each run. |
+| Connection and trigger rule | Triggers and connections | A connection holds the settings for a bot or external service. A rule selects the messages or events to handle, the workspace, and the instructions. A dashboard-only schedule can run on its own. |
 
-### 角色从哪里来
+### Where roles come from
 
-「模板与角色 → Agent 角色」展示全局可见的角色。NekoDispatch 通过 NekoCode 的角色目录发现角色包，使用时交给 NekoCode 解析工具、技能和 MCP 依赖。
+Open **Templates and roles → Agent roles** to see global roles. Dispatch discovers role packages through NekoCode, which resolves their tools, skills, and MCP dependencies at run time.
 
-| 角色来源 | 示例 | 在哪里可用 |
+| Source | Example | Availability |
 | --- | --- | --- |
-| NekoCode 默认 Agent 和内置角色 | 默认 Agent、`builtin/coder`、`builtin/explore` | 普通对话和模板可选。Super Agent 的 `builtin/executor` 仅供 Super 委托执行。 |
-| 用户角色 | `~/.nekocode/roles/reviewer/role.yaml` | 运行服务的账户下，所有工作区都能选择 `user/reviewer`。 |
-| 项目角色 | `<项目>/.nekocode/roles/reviewer/role.yaml` | 只有绑定这个工作区的任务能选择 `project/reviewer`。项目角色随项目维护。 |
+| Default agent and built-in roles | Default Agent, `builtin/coder`, `builtin/explore` | Available to conversations and templates. Super Agent reserves `builtin/executor` for delegated work. |
+| User role | `~/.nekocode/roles/reviewer/role.yaml` | Every workspace under the service account can use `user/reviewer`. |
+| Project role | `<project>/.nekocode/roles/reviewer/role.yaml` | Tasks bound to that workspace can select `project/reviewer`. Keep the package with the project. |
 
-在角色页点「新建角色」会创建用户角色包。「编辑角色 YAML」修改包本身，「编辑运行配置」设置 Dispatch 使用它时的补充指令、模型偏好和工具审批。删除未被引用的用户角色包时，原目录会移到 `~/.nekocode/removed-roles/`。如果界面里找不到预期角色，可以用运行服务的账户进入项目目录，执行 `nekocode-headless role list` 核对。
+On the roles page, **New role** creates a user role package. **Edit role YAML** edits the package itself. **Edit runtime configuration** sets the extra instructions, model preferences, and tool approvals Dispatch applies when running it. Deleting an unreferenced user role moves its package to `~/.nekocode/removed-roles/`. If a role is missing, run `nekocode-headless role list` from the project directory as the service account.
 
-## 哪些入口可以发起任务
+## Ways to start a task
 
-| 入口 | 如何发起 | 结果在哪里 |
+| Source | How to start | Where the result goes |
 | --- | --- | --- |
-| 管理后台 | 直接发消息、上传附件，或手动运行已保存的模板 | 在任务里续聊。手动多次运行同一模板时，历次执行归入同一任务，每次有独立对话。 |
-| 企业微信 | 在「连接管理」添加机器人，再到「触发规则」设置处理私聊、群内 @ 或两者 | 同一机器人的同一聊天延续原对话，最终回复发回企微。支持图片、语音转写，发送 `/file README.md` 可取回工作区文件。 |
-| 定时计划 | 选工作区，引用模板或直接填指令。一次性计划选本地日期和时间，周期计划经过一个完整间隔后首次自动运行 | 每次在计划的任务里单独保留对话。结果可留在后台，或发送给机器人已知的企微私聊。周期计划可用「立即执行」额外运行一次，后续排期照常。 |
-| Webhook | 在「连接管理」创建 Webhook，再为事件类型配置规则，例如收到 `release.published` 时生成发布摘要 | 同一来源按业务对象 `subject` 归入任务。规则可选择续聊或另开对话，调用方可查询结果或配置回调。 |
-| 外部工单 | 工单系统向 `POST /api/external/{来源ID}/executions` 提交工单号、事件 ID 和正文 | 同一工单继续原对话。调用方可轮询或接收回调，通知失败时可补发已保存的结果。 |
-| A2A | 其他 Agent 通过 Agent Card 发现 Dispatch，发送文本任务 | 调用方按任务 ID 查询状态和产物，用同一 `contextId` 续聊。后台也能查看执行过程。 |
+| Dashboard | Send a message, upload an attachment, or run a saved template. | Continue on the task card. Repeated manual runs of a template get separate conversations on the same card. |
+| WeCom (企业微信) | Add a bot in connection management, then create a rule for direct messages, group @mentions, or both. | The same bot continues the conversation for that chat and replies in WeCom. It accepts images and transcribed voice messages. Send `/file README.md` to retrieve a workspace file. |
+| Schedule | Choose a workspace and a template or prompt. Pick a local date and time for a one-off run, or an interval for recurring runs. | Each run gets a conversation on the schedule’s card. Keep results in the dashboard or send them to a known WeCom direct chat. Recurring schedules first run after a full interval. **Run now** adds an extra run and preserves the schedule. |
+| Webhook | Create a connection and a rule, for example to draft release notes on `release.published`. | Dispatch groups events from the same source by `subject`. Rules can continue a conversation or start a new one. Callers can poll for results or configure a callback. |
+| External ticket | Post a ticket ID, event ID, and message to `POST /api/external/{sourceID}/executions`. | Events for a ticket continue its conversation. Callers can poll or receive a callback. If delivery fails, resend the saved result. |
+| Agent-to-Agent (A2A) | Another agent discovers Dispatch through its Agent Card and submits a text task. | Poll for status and artifacts by task ID. Reuse the `contextId` to continue. The run is also visible in the dashboard. |
 
-触发规则可以选择已登记的自定义工作区，也可以让新任务使用自己的默认目录。自动生成的目录归原任务专用。修改规则的工作区只影响以后新建的任务。
+A trigger can use a registered custom workspace or give each new task a private directory. Changing the workspace on a rule affects future tasks.
 
-Webhook 的「测试与记录」可用样例预演会命中哪条规则、哪个任务，全程不调用模型。定时计划的「试跑」会真正调用模型和工具，按选定时间生成样稿，样稿只保存在后台。更多配置和请求示例见[触发源接入文档](docs/ACTIVATION_SOURCES.md)。
+Use **Tests and deliveries** on a webhook to preview the matching rule and task with a sample payload. This preview makes no model call. A schedule trial (**Trial**) runs the model and tools for the selected time and saves the draft in the dashboard. [Trigger configuration and request examples (Chinese)](docs/ACTIVATION_SOURCES.md)
 
-## 查看结果、复核和排查
+## Review results and troubleshoot runs
 
-- 在「任务」按来源或标签找到任务。打开对话可查看消息、附件和工具调用。自动执行的任务还提供「全部执行」，可逐次查看指令、结果、投递状态，以及录制中保留的输出文件版本。
-- 在已完成的执行结果上点「交给其他角色」，选一个接手角色，勾选要交接的文件版本并填写要求。平台在同一工作区新开对话，例如让审查角色复核刚生成的改动。
-- 「概览」展示所选时段的任务活动、Token 用量、耗时和待处理项。「轮次」查看一轮对话的输入与最终回复，「事件」查看进程启动、回收和异常。执行中断时可登记核实结论，通知失败时可单独补发。
-- 服务提供 `/healthz` 健康检查和 Prometheus 格式的 `/metrics`。查看协议帧、会话恢复、快照和统计口径，请参阅 [NekoCode 集成契约](docs/NEKOCODE_CONTRACT.md)。
+- Filter **Tasks** by source or tag. Open a conversation to inspect messages, attachments, and tool calls. For an automated task, **All runs** shows each run’s instructions, result, delivery status, and captured file versions.
+- On a completed result, choose **Hand off to another role** to hand it off. Select a role and the file versions it needs, then add your instructions. The reviewer gets a new conversation in the same workspace.
+- Use **Overview** to see activity, token use, latency, and items needing attention for a time range. **Turns** shows the input and final reply for a turn. **Events** records process starts, idle shutdowns, and errors. You can record your findings on an interrupted run or retry a failed notification.
+- Use `/healthz` for health checks and `/metrics` for Prometheus metrics. For protocol frames, session recovery, snapshots, and how statistics are counted, see the [NekoCode integration contract (Chinese)](docs/NEKOCODE_CONTRACT.md).
 
-## 配置与部署
+## Configuration and deployment
 
-新安装默认在 `~/.nekodispatch/` 保存配置和任务数据。已有 `~/.wecom-bot/` 的部署会继续使用原目录，也可以设置 `NEKODISPATCH_DATA_DIR` 明确指定。配置文件默认为数据目录下的 `config.json`，可用 `-config` 指定其他位置。手动编辑配置文件后重启服务。在面板保存的连接和规则会立即生效。
+New installations keep configuration and task data in `~/.nekodispatch/`. An existing installation using `~/.wecom-bot/` keeps that directory. Set `NEKODISPATCH_DATA_DIR` to choose a location explicitly. Dispatch reads `config.json` from the data directory unless you pass `-config`. Restart after editing the file. Connections and rules saved in the dashboard take effect immediately.
 
-仅使用本机后台时，可将以下内容保存为 `config.json`。企微配置字段见[完整示例](config.example.json)。
+For a writable local dashboard, save the following as `config.json`. The [full example](config.example.json) includes the WeCom fields.
 
 ```json
 {
@@ -95,56 +109,56 @@ Webhook 的「测试与记录」可用样例预演会命中哪条规则、哪个
 }
 ```
 
-| 配置项 | 用途 |
+| Setting | Purpose |
 | --- | --- |
-| `dashboard.listen`、`dashboard.token`、`dashboard.allow_writes` | 默认监听 `127.0.0.1:8766`，后台只读。开启写入后可以操作任务及项目文件。非回环地址开启写入必须设置面板令牌。 |
-| `runtime.binary` | 指定 NekoCode 可执行文件。模型、凭证和角色使用运行服务账户的 NekoCode 配置。 |
-| `runtime.workdir`、`runtime.shared_workdir` | 前者指定各任务专属目录的父目录，后者为未单独绑定的手动、企微和定时任务指定共享目录。 |
-| `runtime.idle_timeout`、`runtime.max_concurrent_executions` | 默认空闲 10 分钟回收子进程，下次发言恢复会话。持久化队列默认最多同时执行 4 项，同一对话内依次执行。 |
-| `channels` | 每项配置一个企微、Webhook、外部工单或 A2A 来源。HTTP 来源分别使用独立令牌。 |
+| `dashboard.listen`, `dashboard.token`, `dashboard.allow_writes` | Defaults to a read-only dashboard at `127.0.0.1:8766`. Enabling writes allows changes to tasks and project files. A writable listener on a non-loopback address requires a dashboard token. |
+| `runtime.binary` | Path to the NekoCode executable. Models, credentials, and roles come from the service account’s NekoCode configuration. |
+| `runtime.workdir`, `runtime.shared_workdir` | The former sets the parent directory for task-specific workspaces. The latter sets a shared directory for manual, WeCom, and scheduled tasks without an explicit binding. |
+| `runtime.idle_timeout`, `runtime.max_concurrent_executions` | Idle processes stop after 10 minutes by default and resume on the next message. The persistent queue runs up to four executions concurrently by default and serializes runs within a conversation. |
+| `channels` | One entry per WeCom, webhook, external ticket, or A2A source. Give each HTTP source its own token. |
 
-配置文件中的相对路径以配置文件所在目录为基准。平台环境变量使用 `NEKODISPATCH_*`，兼容旧的 `WECOM_*`。企微凭证仍可用 `WECOM_BOT_ID` 和 `WECOM_BOT_SECRET`。加载配置文件后，机器人列表以 `channels` 为准。单机器人升级为多机器人时，如有尚未归属 Bot ID 的历史任务，用顶层 `legacy_bot_id` 指明原机器人。备份时一并保存数据目录、工作区，以及运行账户的 NekoCode 配置和会话目录。
+Relative paths in the config resolve from the config file’s directory. Dispatch uses `NEKODISPATCH_*` environment variables and supports the legacy `WECOM_*` names. WeCom credentials can still use `WECOM_BOT_ID` and `WECOM_BOT_SECRET`. When a config file is loaded, `channels` supplies the bot list. When migrating to multiple bots, set the top-level `legacy_bot_id` to the original bot ID if older tasks have no bot ID. Back up the data directory, workspaces, and the service account’s NekoCode configuration and session directories together.
 
 ### Docker Compose
 
-仓库提供的 Compose 文件把宿主机的 `../NekoCode` 挂载到容器，首次启动时从源码构建 NekoCode。先让容器内的运行账户能够读取模型配置、凭证和所需角色，例如将相应文件挂载到 `/root/.nekocode/` 下。
+The provided Compose file mounts a sibling `../NekoCode` checkout and builds NekoCode from source on first start. Make the model configuration, credentials, and roles available to the container’s runtime account, for example by mounting the required files under `/root/.nekocode/`.
 
-将 Dispatch 配置放在宿主机 `./data/config.json`。容器内的 `dashboard.listen` 应设为 `0.0.0.0:8766`，开启写入时同时设置 `dashboard.token`。Compose 默认只将端口发布到宿主机的回环地址。
+Place the Dispatch config at `./data/config.json` on the host. Set `dashboard.listen` to `0.0.0.0:8766` inside the container. If you enable writes, set `dashboard.token` as well. Compose publishes the port on the host’s loopback interface by default.
 
 ```sh
 docker compose up -d --build
 docker compose logs -f
 ```
 
-平台数据、工作区、NekoCode 会话和图片分别挂载到宿主机。沿用原 Docker 工作区时，将 `runtime.workdir` 设为 `/app/workspace`。挂载目录和端口见 [docker-compose.yml](docker-compose.yml)。
+Compose mounts Dispatch data, workspaces, NekoCode sessions, and images on the host. Set `runtime.workdir` to `/app/workspace` to reuse an existing Docker workspace. [Compose file and mount paths](docker-compose.yml)
 
-### 通过 A2A 派单
+### Delegate tasks with A2A
 
-**接收其他 Agent 的任务。** 在 `channels` 数组添加以下来源，替换令牌并重启。每个部署发布一张 Agent Card。`public_url` 填调用方可访问的地址。可选的 `definition_id` 和 `workspace_id` 分别绑定模板和工作区。
+**Receive a task from another agent.** Add this source to `channels`, replace the token, and restart. Each deployment publishes one Agent Card. Set `public_url` to the address callers can reach. The optional `definition_id` and `workspace_id` bind a template and workspace.
 
 ```json
 {
   "type": "a2a",
   "id": "review-desk",
-  "token": "替换为独立的随机令牌",
+  "token": "replace-with-a-dedicated-random-token",
   "public_url": "http://127.0.0.1:8766/a2a",
   "approve_tools": []
 }
 ```
 
-调用方将同一令牌放入环境变量 `DISPATCH_A2A_TOKEN`，即可发现 Agent 并提交请求。
+Set `DISPATCH_A2A_TOKEN` on the caller to the same token, then discover the agent and send a request.
 
 ```sh
 curl http://127.0.0.1:8766/.well-known/agent-card.json
 curl http://127.0.0.1:8766/a2a/message:send \
   -H "Authorization: Bearer $DISPATCH_A2A_TOKEN" \
   -H 'A2A-Version: 1.0' -H 'Content-Type: application/a2a+json' \
-  -d '{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"review-1","parts":[{"text":"总结本周变更"}]}}'
+  -d '{"configuration":{"returnImmediately":true},"message":{"role":"ROLE_USER","messageId":"review-1","parts":[{"text":"Summarize this week’s changes"}]}}'
 ```
 
-使用同一令牌请求 `GET /a2a/tasks/{id}`，完成后读取 `artifacts[].parts[].text`。排队中的任务可通过 `POST /a2a/tasks/{id}:cancel` 撤销。目前入站支持 A2A 1.0 HTTP+JSON 文本消息和轮询。
+Poll `GET /a2a/tasks/{id}` with the same token. Read `artifacts[].parts[].text` when the task completes. Use `POST /a2a/tasks/{id}:cancel` to cancel a queued task. The inbound adapter supports A2A 1.0 HTTP+JSON text messages and polling.
 
-**让本机 NekoCode 向其他 Agent 派单。** 在运行账户的 `~/.nekocode/.a2a.json` 登记对端地址和令牌环境变量，然后新开默认角色的 Standard 对话，即可要求它把工作交给 `reviewer`。
+**Send work to another agent.** Register the peer’s address and token environment variable in the service account’s `~/.nekocode/.a2a.json`. Start a new Standard conversation with the default role and ask it to delegate to `reviewer`.
 
 ```json
 {
@@ -154,19 +168,21 @@ curl http://127.0.0.1:8766/a2a/message:send \
 }
 ```
 
-### 接入外部工单
+### Connect a ticket system
 
-在 `channels` 中添加 `external` 来源后重启。如果业务系统需要接收完成通知，可额外设置 `callback_url` 和 `callback_token`。
+Add an `external` source to `channels` and restart. To receive completion notifications, also set `callback_url` and `callback_token`.
 
 ```json
-{ "type": "external", "id": "helpdesk", "token": "替换为工单系统专用的随机令牌", "approve_tools": [] }
+{ "type": "external", "id": "helpdesk", "token": "replace-with-a-dedicated-random-token", "approve_tools": [] }
 ```
+
+Set `HELPDESK_TOKEN` to this source’s token and submit a ticket event.
 
 ```sh
 curl -i http://127.0.0.1:8766/api/external/helpdesk/executions \
   -H "Authorization: Bearer $HELPDESK_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"ticket_id":"OPS-42","event_id":"OPS-42-open","text":"整理这个工单的复现条件"}'
+  -d '{"ticket_id":"OPS-42","event_id":"OPS-42-open","text":"Summarize the reproduction steps for this ticket"}'
 ```
 
-`HELPDESK_TOKEN` 填该来源的令牌。首次受理返回 `202`，携带同一令牌访问响应中的 `Location` 即可查询。原样重投同一事件会返回原执行。同一工单要追加消息，保留 `ticket_id`，换一个新的 `event_id`。
+The first submission returns HTTP `202`. Poll the URL in the `Location` header with the same token. Resending the same event returns the original execution. To add a message to the ticket, keep the `ticket_id` and supply a new `event_id`.

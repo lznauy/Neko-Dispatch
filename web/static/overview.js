@@ -3,18 +3,18 @@
 const overviewDay = 86400000;
 const timelineSpan = 30 * overviewDay;
 const overviewMetrics = [
-  {id:'tasks', label:'有活动的任务', value:o => o.tasks?.length ?? 0, detail:o => `${o.turns ?? 0} 个已结束轮次`, breakdown:true},
-  {id:'total', label:'Token 总用量', value:o => usageNumber.format(o.tokens?.total ?? ((o.tokens?.input || 0)+(o.tokens?.output || 0))), detail:o => `输入 ${usageNumber.format(o.tokens?.input || 0)} · 输出 ${usageNumber.format(o.tokens?.output || 0)}`, breakdown:true},
-  {id:'slowest', label:'最慢轮次', value:o => o.slowest ? durationLabel(o.slowest.durationMs) : '—', detail:o => o.slowest ? '查看执行流水 →' : '所选时段暂无轮次', href:o => o.slowest && '#/turn/'+encodeURIComponent(o.slowest.id)},
-  {id:'cache', label:'缓存命中率', value:o => (o.tokens?.cached || o.tokens?.new) ? pct(o.cacheHitRate) : '—', detail:o => '已报告缓存命中 '+fmtTokens(o.tokens?.cached)+' token'},
-  {id:'duration', label:'轮次耗时 P95', value:o => o.turns ? durationLabel(o.p95Ms) : '—', detail:o => '中位数 '+(o.turns ? durationLabel(o.p50Ms) : '—')+' · '+(o.turns ?? 0)+' 轮'},
-  {id:'toolErrors', label:'工具出错次数', value:o => o.toolErrors ?? 0, detail:o => '共调用 '+(o.toolCalls ?? 0)+' 次'},
-  {id:'input', label:'输入 token', value:o => fmtTokens(o.tokens?.input), detail:o => '缓存 '+fmtTokens(o.tokens?.cached)},
-  {id:'output', label:'输出 token', value:o => fmtTokens(o.tokens?.output), detail:o => '推理 '+fmtTokens(o.tokens?.reasoning)},
-  {id:'failures', label:'失败轮次', value:o => o.failedTurns ?? 0, detail:o => o.failedTurns ? '查看失败记录 →' : '所选时段', href:o => o.failedTurns && failedTurnsLink(o)},
+  {id:'tasks', label:uiText("有活动的任务"), value:o => o.tasks?.length ?? 0, detail:o => uiText("{count} 个已结束轮次",{count:o.turns ?? 0}), breakdown:true},
+  {id:'total', label:uiText("Token 总用量"), value:o => usageNumber.format(o.tokens?.total ?? ((o.tokens?.input || 0)+(o.tokens?.output || 0))), detail:o => `${uiText("输入")} ${usageNumber.format(o.tokens?.input || 0)} ${uiText("· 输出")} ${usageNumber.format(o.tokens?.output || 0)}`, breakdown:true},
+  {id:'slowest', label:uiText("最慢轮次"), value:o => o.slowest ? durationLabel(o.slowest.durationMs) : '—', detail:o => o.slowest ? uiText("查看执行流水 →") : uiText("所选时段暂无轮次"), href:o => o.slowest && '#/turn/'+encodeURIComponent(o.slowest.id)},
+  {id:'cache', label:uiText("缓存命中率"), value:o => (o.tokens?.cached || o.tokens?.new) ? pct(o.cacheHitRate) : '—', detail:o => `${uiText("已报告缓存命中")} `+fmtTokens(o.tokens?.cached)+' token'},
+  {id:'duration', label:uiText("轮次耗时 P95"), value:o => o.turns ? durationLabel(o.p95Ms) : '—', detail:o => `${uiText("中位数")} `+(o.turns ? durationLabel(o.p50Ms) : '—')+' · '+(o.turns ?? 0)+` ${uiText("轮")}`},
+  {id:'toolErrors', label:uiText("工具出错次数"), value:o => o.toolErrors ?? 0, detail:o => uiText("共调用 {count} 次",{count:o.toolCalls ?? 0})},
+  {id:'input', label:uiText("输入 token"), value:o => fmtTokens(o.tokens?.input), detail:o => `${uiText("缓存")} `+fmtTokens(o.tokens?.cached)},
+  {id:'output', label:uiText("输出 token"), value:o => fmtTokens(o.tokens?.output), detail:o => `${uiText("推理")} `+fmtTokens(o.tokens?.reasoning)},
+  {id:'failures', label:uiText("失败轮次"), value:o => o.failedTurns ?? 0, detail:o => o.failedTurns ? uiText("查看失败记录 →") : uiText("所选时段"), href:o => o.failedTurns && failedTurnsLink(o)},
 ];
 function durationLabel(ms) {
-  return ms >= 1000 && ms < 60000 ? (ms/1000).toFixed(2)+' 秒' : fmtMs(ms);
+  return ms >= 1000 && ms < 60000 ? (ms/1000).toFixed(2)+` ${uiText("秒")}` : fmtMs(ms);
 }
 function failedTurnsLink(ov) {
   return '#/failed-turns/'+Date.parse(ov.from)+'/'+Date.parse(ov.to);
@@ -35,35 +35,35 @@ function overviewPath() {
 
 function overviewShell() {
   return `<header class="page-heading overview-heading">
-    <div class="page-title"><h1>概览</h1></div>
-    <div class="overview-brush" role="group" aria-label="统计时间范围">
-      <div class="overview-brush-head"><span>统计范围</span>
-        <button type="button" id="overview-period" class="mono" title="编辑起止时间" aria-haspopup="dialog" disabled>载入中…</button>
-        <button type="button" id="overview-reset" title="恢复最近 7 天" hidden>重置</button>
+    <div class="page-title"><h1>${uiText("概览")}</h1></div>
+    <div class="overview-brush" role="group" aria-label="${uiText("统计时间范围")}">
+      <div class="overview-brush-head"><span>${uiText("统计范围")}</span>
+        <button type="button" id="overview-period" class="mono" title="${uiText("编辑起止时间")}" aria-haspopup="dialog" disabled>${uiText("载入中…")}</button>
+        <button type="button" id="overview-reset" title="${uiText("恢复最近 7 天")}" hidden>${uiText("重置")}</button>
       </div>
       <div class="overview-rail">
-        <div id="overview-axis" class="overview-axis" role="group" aria-label="拖动选择统计区间" inert>
+        <div id="overview-axis" class="overview-axis" role="group" aria-label="${uiText("拖动选择统计区间")}" inert>
           <div class="overview-track"><div class="overview-band"></div></div>
-          ${['from','to'].map((key,i) => '<button type="button" class="overview-handle" data-edge="'+key+'" role="slider" aria-label="'+(i?'结束':'开始')+'时间"></button>').join('')}
+          ${['from','to'].map((key,i) => '<button type="button" class="overview-handle" data-edge="'+key+'" role="slider" aria-label="'+(i?uiText("结束时间"):uiText("开始时间"))+'"></button>').join('')}
         </div>
         <div class="overview-axis-labels mono" aria-hidden="true"><span id="overview-start"></span><span id="overview-middle"></span><span id="overview-end"></span></div>
       </div>
     </div>
-    <button type="button" id="overview-config" class="card-action" aria-controls="overview-options" aria-expanded="false">显示指标</button>
+    <button type="button" id="overview-config" class="card-action" aria-controls="overview-options" aria-expanded="false">${uiText("显示指标")}</button>
     </header>
-    <fieldset id="overview-options" class="overview-options" hidden><legend>显示指标</legend>
+    <fieldset id="overview-options" class="overview-options" hidden><legend>${uiText("显示指标")}</legend>
       ${overviewMetrics.map(m => '<label><input type="checkbox" value="'+m.id+'" '+(visibleMetrics.has(m.id)?'checked':'')+'>'+m.label+'</label>').join('')}
     </fieldset>
-    <section class="panel overview-panel" aria-label="所选时段统计">
+    <section class="panel overview-panel" aria-label="${uiText("所选时段统计")}">
       <div id="overview-history" class="overview-metrics"></div>
       <div id="overview-task-usage" class="overview-task-usage" hidden></div>
       <div id="overview-failures" class="overview-issue" hidden></div>
-      <div class="overview-plot-head"><h2>时段用量</h2></div>
+      <div class="overview-plot-head"><h2>${uiText("时段用量")}</h2></div>
       <div id="overview-plot" class="overview-plot"></div>
       <div id="overview-error" role="status" class="action-error"></div>
     </section>
-    <section id="overview-deliveries" class="panel overview-deliveries page-section" hidden aria-label="当前待处理"></section>
-    <section class="page-section"><div class="section-heading"><div class="overview-live-title"><h2>实时会话</h2><span id="overview-live-kpi"></span></div><a class="backlink" href="#/sessions">全部任务 →</a></div><div id="overview-live"></div></section>`;
+    <section id="overview-deliveries" class="panel overview-deliveries page-section" hidden aria-label="${uiText("当前待处理")}"></section>
+    <section class="page-section"><div class="section-heading"><div class="overview-live-title"><h2>${uiText("实时会话")}</h2><span id="overview-live-kpi"></span></div><a class="backlink" href="#/sessions">${uiText("全部任务 →")}</a></div><div id="overview-live"></div></section>`;
 }
 
 function drawOverviewMetrics(app, ov) {
@@ -84,11 +84,11 @@ function drawOverviewMetrics(app, ov) {
     const total = ov.tokens?.total || 0;
     const rows = tasks.map(t => `<tr><td><a href="#/session/${encodeURIComponent(t.key)}">${esc(t.title || t.key)}</a></td>
       <td>${t.turns}</td><td>${usageNumber.format(t.tokens)}</td><td>${total ? pct(t.tokens/total) : '—'}</td></tr>`).join('');
-    paintHTML(panel, `<table><caption>任务用量明细</caption><thead><tr><th>任务</th><th>轮次</th><th>Token</th><th>占比</th></tr></thead><tbody>${rows}</tbody></table>`);
+    paintHTML(panel, `<table><caption>${uiText("任务用量明细")}</caption><thead><tr><th>${uiText("任务")}</th><th>${uiText("轮次")}</th><th>Token</th><th>${uiText("占比")}</th></tr></thead><tbody>${rows}</tbody></table>`);
   }
   const issues = $('#overview-failures',app);
   issues.hidden = !ov.failedTurns || visibleMetrics.has('failures');
-  if (!issues.hidden) paintHTML(issues,`<a href="${failedTurnsLink(ov)}">所选时段有 ${ov.failedTurns} 个失败轮次 · 查看记录 →</a>`);
+  if (!issues.hidden) paintHTML(issues,`<a href="${failedTurnsLink(ov)}">${uiText("所选时段有")} ${ov.failedTurns} ${uiText("个失败轮次 · 查看记录 →")}</a>`);
 }
 
 function drawDeliveryIssues(app, issues, pending) {
@@ -96,8 +96,8 @@ function drawDeliveryIssues(app, issues, pending) {
   if (pending?.length) {
     el.hidden=false;
     const total=pending.reduce((sum,t)=>sum+t.count,0);
-    paintHTML(el,`<h2>当前待处理</h2><p>${total} 次执行需要处理</p>`+pending.map(t=>{
-      const actions=[t.interruptions ? `核实中断 ${t.interruptions}` : '',t.deliveries ? `补发通知 ${t.deliveries}` : ''].filter(Boolean).join(' · ');
+    paintHTML(el,`<h2>${uiText("当前待处理")}</h2><p>${total} ${uiText("次执行需要处理")}</p>`+pending.map(t=>{
+      const actions=[t.interruptions ? `${uiText("核实中断")} ${t.interruptions}` : '',t.deliveries ? `${uiText("补发通知")} ${t.deliveries}` : ''].filter(Boolean).join(' · ');
       return `<a href="${historyLink(t.key,'pending')}">${esc(t.title || t.key)} · ${actions} →</a>`;
     }).join(''));
     return;
@@ -105,13 +105,13 @@ function drawDeliveryIssues(app, issues, pending) {
   el.hidden = !issues?.length;
   if (el.hidden) return;
   const count = issues.reduce((sum,t) => sum+t.count,0);
-  paintHTML(el,`<h2>当前待处理</h2><p>${count} 条结果通知投递失败</p>`+issues.map(t =>
-    `<a href="#/session/${encodeURIComponent(t.key)}">${esc(t.title || t.key)} · ${t.count} 条 →</a>`).join(''));
+  paintHTML(el,`<h2>${uiText("当前待处理")}</h2><p>${count} ${uiText("条结果通知投递失败")}</p>`+issues.map(t =>
+    `<a href="#/session/${encodeURIComponent(t.key)}">${esc(t.title || t.key)} · ${t.count} ${uiText("条 →")}</a>`).join(''));
 }
 
-const usageDay = new Intl.DateTimeFormat('zh-CN', {month:'2-digit', day:'2-digit'});
-const usageClock = new Intl.DateTimeFormat('zh-CN', {hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
-const usageNumber = new Intl.NumberFormat('zh-CN');
+const usageDay = new Intl.DateTimeFormat(uiLocale, {month:'2-digit', day:'2-digit'});
+const usageClock = new Intl.DateTimeFormat(uiLocale, {hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+const usageNumber = new Intl.NumberFormat(uiLocale);
 
 function usagePeriods(ov) {
   const buckets = ov.buckets || [];
@@ -142,25 +142,25 @@ function usagePlot(ov, chart) {
   const {rows, peak, ceiling} = chart;
   if (!rows.length) {
     const previous = ov.previousUsage;
-    const message = ov.turns ? '此时段有已完成轮次，记录的 Token 用量为 0' : '此时段没有已完成轮次';
-    const link = previous ? `<a href="#/turn/${encodeURIComponent(previous.id)}">上一次用量 · ${esc(dt(previous.finishedAt))} · ${fmtTokens(previous.input+previous.output)} token ›</a>` : '';
+    const message = ov.turns ? uiText("此时段有已完成轮次，记录的 Token 用量为 0") : uiText("此时段没有已完成轮次");
+    const link = previous ? `<a href="#/turn/${encodeURIComponent(previous.id)}">${uiText("上一次用量 ·")} ${esc(dt(previous.finishedAt))} · ${fmtTokens(previous.input+previous.output)} token ›</a>` : '';
     return '<div class="overview-empty"><span>'+message+'</span>'+link+'</div>';
   }
   const columns = rows.map((row,i) => {
     const value = usageNumber.format(row.total);
-    const label = usagePeriodLabel(row.from,row.to) + '，' + value + ' token' + (row.total === peak ? '，最高用量' : '');
+    const label = usagePeriodLabel(row.from,row.to) + uiText("，") + value + ' token' + (row.total === peak ? uiText("，最高用量") : '');
     return `<button type="button" data-column="${i}" class="usage-column" aria-label="${esc(label)}" aria-controls="usage-detail" aria-pressed="false">
       <span class="usage-glyph" style="--height:${row.total / ceiling * 100}%"><span class="usage-value">${value}</span></span>
       <span class="usage-tick"><span>${usageDay.format(row.from)}</span><span>${usageClock.format(row.from)}</span></span>
     </button>`;
   }).join('');
   return `<div class="usage-figure"><div class="usage-chart">
-    <div class="usage-caption"><span>Token</span><span>${rows.length} 个有用量的时段</span></div>
+    <div class="usage-caption"><span>Token</span><span>${rows.length} ${uiText("个有用量的时段")}</span></div>
     <div class="usage-graph"><div class="usage-scale" aria-hidden="true">
       <span>${usageNumber.format(ceiling)}</span><span>${usageNumber.format(ceiling/2)}</span><span>0</span>
-    </div><div class="usage-scroll"><div class="usage-columns" role="group" aria-label="有用量的时段，按开始时间排列" style="--count:${rows.length}">
+    </div><div class="usage-scroll"><div class="usage-columns" role="group" aria-label="${uiText("有用量的时段，按开始时间排列")}" style="--count:${rows.length}">
       ${columns}</div></div></div>
-    </div><aside id="usage-detail" class="usage-detail" aria-label="选中时段的用量明细" aria-live="polite"></aside></div>`;
+    </div><aside id="usage-detail" class="usage-detail" aria-label="${uiText("选中时段的用量明细")}" aria-live="polite"></aside></div>`;
 }
 
 function selectUsageColumn(plot, index) {
@@ -175,11 +175,11 @@ function selectUsageColumn(plot, index) {
     column.tabIndex = selected ? 0 : -1;
   }
   paintHTML($('#usage-detail',plot), `
-    <div class="usage-detail-head"><h3>时段明细</h3>${row.total === chart.peak ? '<span>峰值</span>' : ''}</div>
+    <div class="usage-detail-head"><h3>${uiText("时段明细")}</h3>${row.total === chart.peak ? `<span>${uiText("峰值")}</span>` : ''}</div>
     <p class="usage-detail-time">${esc(usagePeriodLabel(row.from,row.to))}</p>
-    <dl><div><dt>输入</dt><dd>${usageNumber.format(row.input)}</dd></div>
-      <div><dt>输出</dt><dd>${usageNumber.format(row.output)}</dd></div>
-      <div><dt>完成轮次</dt><dd>${row.turns}</dd></div></dl>`);
+    <dl><div><dt>${uiText("输入")}</dt><dd>${usageNumber.format(row.input)}</dd></div>
+      <div><dt>${uiText("输出")}</dt><dd>${usageNumber.format(row.output)}</dd></div>
+      <div><dt>${uiText("完成轮次")}</dt><dd>${row.turns}</dd></div></dl>`);
 }
 
 function drawUsagePlot(app, ov, changedWindow) {
@@ -225,7 +225,7 @@ function paintOverviewAxis(app, domain, selection) {
     thumb.setAttribute('aria-valuetext', dt(time));
   }
   $('#overview-period', app).textContent = dt(selection.from) + ' — ' + dt(selection.to);
-  $('#overview-period',app).setAttribute('aria-label', '编辑统计范围，'+dt(selection.from)+' 至 '+dt(selection.to));
+  $('#overview-period',app).setAttribute('aria-label', uiText("编辑统计范围，")+dt(selection.from)+` ${uiText("至")} `+dt(selection.to));
   $('#overview-start', app).textContent = usageDay.format(domain.from);
   $('#overview-middle', app).textContent = usageDay.format(domain.from + span / 2);
   $('#overview-end', app).textContent = usageDay.format(domain.to);
@@ -309,11 +309,11 @@ function overviewDates(initial, latest) {
   const dialog = document.createElement('dialog');
   dialog.className = 'card-dialog overview-dates';
   dialog.setAttribute('aria-labelledby','overview-date-title');
-  dialog.innerHTML = `<form><h2 id="overview-date-title">自定义时间范围</h2>
-    <label for="overview-from">开始时间</label><input id="overview-from" type="datetime-local" required>
-    <label for="overview-to">结束时间</label><input id="overview-to" type="datetime-local" required>
-    <p class="page-note">本地时间，单次最多 30 天。</p>
-    <div class="dialog-actions"><button type="button" class="card-action">取消</button><button class="card-action primary">应用</button></div></form>`;
+  dialog.innerHTML = `<form><h2 id="overview-date-title">${uiText("自定义时间范围")}</h2>
+    <label for="overview-from">${uiText("开始时间")}</label><input id="overview-from" type="datetime-local" required>
+    <label for="overview-to">${uiText("结束时间")}</label><input id="overview-to" type="datetime-local" required>
+    <p class="page-note">${uiText("本地时间，单次最多 30 天。")}</p>
+    <div class="dialog-actions"><button type="button" class="card-action">${uiText("取消")}</button><button class="card-action primary">${uiText("应用")}</button></div></form>`;
   const start = $('#overview-from',dialog), end = $('#overview-to',dialog);
   start.value = localMinute(initial.from); end.value = localMinute(initial.to);
   start.max = end.max = localMinute(latest);
@@ -323,7 +323,7 @@ function overviewDates(initial, latest) {
     ev.preventDefault();
     const from = new Date(start.value).getTime(), to = new Date(end.value).getTime();
     if (!(to > from && to-from <= timelineSpan)) {
-      end.setCustomValidity('结束时间须晚于开始时间，间隔最多 30 天'); end.reportValidity(); return;
+      end.setCustomValidity(uiText("结束时间须晚于开始时间，间隔最多 30 天")); end.reportValidity(); return;
     }
     dialog.close();
     const right = Math.min(latest, from + timelineSpan);
@@ -416,7 +416,7 @@ async function renderOverview() {
     }
   } catch (e) {
     if (current()) {
-      $('#overview-error',app).textContent = '统计加载失败：'+e.message;
+      $('#overview-error',app).textContent = uiText("统计加载失败：")+e.message;
       if (changedWindow) {
         paintHTML($('#overview-history',app),'');
         paintHTML($('#overview-plot',app),'');
@@ -447,7 +447,7 @@ async function renderOverview() {
   $('#overview-period',app).disabled = false;
   const sessions = liveSessions();
   const active = sessions.filter(s => s.state === 'running' || s.state === 'waiting').length;
-  paintHTML($('#overview-live-kpi',app), sessions.length+' 个 · 运行中 '+active);
+  paintHTML($('#overview-live-kpi',app), uiText("{count} 个 · 运行中 {active}",{count:sessions.length,active}));
   paintHTML($('#overview-live',app),liveCards(sessions,6));
   bindCardActions($('#overview-live',app));
 }

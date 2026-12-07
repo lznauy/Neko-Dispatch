@@ -294,26 +294,27 @@ func (r *Registry) FinishDelete(ctx context.Context, id string) error {
 }
 
 type Conversation struct {
-	RoleID   string `json:"roleId,omitempty"`
-	RoleName string `json:"roleName,omitempty"`
-	Key      string `json:"key"`
-	Title    string `json:"title"`
-	Deleting bool   `json:"deleting,omitempty"`
+	RoleID       string `json:"roleId,omitempty"`
+	RoleName     string `json:"roleName,omitempty"`
+	Key          string `json:"key"`
+	Title        string `json:"title"`
+	DefaultTitle bool   `json:"defaultTitle,omitempty"`
+	Deleting     bool   `json:"deleting,omitempty"`
 }
 
 func (r *Registry) Conversations(ctx context.Context, c Card) ([]Conversation, error) {
 	var out []Conversation
-	rows, err := r.db.QueryContext(ctx, `SELECT t.route,t.title,COALESCE(a.id,p.selector,''),COALESCE(a.name,p.selector,''),EXISTS(SELECT 1 FROM deleting_conversations d WHERE d.route=t.route AND d.card_id=?) FROM (
-      SELECT ? AS route, COALESCE((SELECT title FROM conversations WHERE route=? AND card_id=?),'初始对话') AS title, 0 AS seq
+	rows, err := r.db.QueryContext(ctx, `SELECT t.route,COALESCE(t.title,'初始对话'),t.title IS NULL,COALESCE(a.id,p.selector,''),COALESCE(a.name,p.selector,''),EXISTS(SELECT 1 FROM deleting_conversations d WHERE d.route=t.route AND d.card_id=?) FROM (
+      SELECT ? AS route, (SELECT title FROM conversations WHERE route=? AND card_id=?) AS title, 0 AS seq
       UNION ALL SELECT route,title,rowid FROM conversations WHERE card_id=? AND route<>?
-    ) t LEFT JOIN conversation_roles cr ON cr.route=t.route AND cr.card_id=? LEFT JOIN agent_roles a ON a.id=cr.role_id LEFT JOIN conversation_role_packages p ON p.route=t.route AND p.card_id=? WHERE t.title<>'' ORDER BY t.seq`, c.ID, c.Key, c.Key, c.ID, c.ID, c.Key, c.ID, c.ID)
+    ) t LEFT JOIN conversation_roles cr ON cr.route=t.route AND cr.card_id=? LEFT JOIN agent_roles a ON a.id=cr.role_id LEFT JOIN conversation_role_packages p ON p.route=t.route AND p.card_id=? WHERE t.title IS NULL OR t.title<>'' ORDER BY t.seq`, c.ID, c.Key, c.Key, c.ID, c.ID, c.Key, c.ID, c.ID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var conv Conversation
-		if err := rows.Scan(&conv.Key, &conv.Title, &conv.RoleID, &conv.RoleName, &conv.Deleting); err != nil {
+		if err := rows.Scan(&conv.Key, &conv.Title, &conv.DefaultTitle, &conv.RoleID, &conv.RoleName, &conv.Deleting); err != nil {
 			return nil, err
 		}
 		out = append(out, conv)

@@ -48,3 +48,28 @@ func TestTaskRenameKeepsConversationIdentity(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestOnlyGeneratedConversationTitlesAreLocalizable(t *testing.T) {
+	registry, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer registry.Close()
+	ctx := t.Context()
+	task, err := registry.Create(ctx, "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkTitle := func(generated bool) {
+		t.Helper()
+		rows, err := registry.Conversations(ctx, task)
+		if err != nil || len(rows) != 1 || rows[0].Title != "初始对话" || rows[0].DefaultTitle != generated {
+			t.Fatalf("unexpected conversation titles: %+v, %v", rows, err)
+		}
+	}
+	checkTitle(true)
+	if err := registry.RenameConversation(ctx, task.Key, task.ID, "初始对话"); err != nil {
+		t.Fatal(err)
+	}
+	checkTitle(false)
+}

@@ -31,7 +31,9 @@ a{color:inherit;text-decoration:none}
 .tabs a{flex:none;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:6px 12px;border-radius:5px;color:var(--muted);font-size:13px;transition:color .15s,background .15s}
 .tabs a:hover{color:var(--fg-strong)}
 .tabs a.active{color:var(--teal);background:rgba(78,201,176,.08)}
-.topbar>.conn{margin-left:auto}
+.topbar>.conn,.login-page .language-switch{margin-left:auto}
+.language-switch{flex:none;white-space:nowrap;color:var(--teal);font-size:13px;padding:4px 8px;border:1px solid var(--line);border-radius:5px}
+.language-switch:hover{background:var(--panel)}
 .conn{white-space:nowrap;display:flex;align-items:center;gap:7px;font-size:12.5px;color:var(--muted)}
 .conn .dot{width:7px;height:7px;border-radius:50%;background:var(--subtle)}
 .conn.ok .dot{background:var(--teal);box-shadow:0 0 8px rgba(78,201,176,.6)}
@@ -530,7 +532,7 @@ main,.grid,.panel{min-width:0}
 .foot{gap:16px;flex-wrap:wrap}
 
 @media(max-width:920px){
-  .topbar{height:auto;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 12px;padding:10px 16px 8px}
+  .topbar{height:auto;display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px 12px;padding:10px 16px 8px}
   .topbar>.tabs{grid-column:1/-1;grid-row:2;gap:4px}
   .topbar>.tabs a{flex:1 0 auto;min-height:44px;padding-inline:8px}
   .conn{gap:5px;font-size:12px}

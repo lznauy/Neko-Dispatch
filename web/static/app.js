@@ -28,22 +28,22 @@ function fmtDuration(ms) {
   const hh = Math.floor(total / 3600), mm = Math.floor((total % 3600) / 60), ss = total % 60;
   return [hh, mm, ss].map((v) => String(v).padStart(2, '0')).join(':');
 }
-const ts = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleTimeString('zh-CN', { hour12: false }); };
-const dt = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); };
+const ts = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleTimeString(uiLocale, { hour12: false }); };
+const dt = (iso) => { const d = new Date(iso); return isNaN(d) ? '—' : d.toLocaleString(uiLocale, { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }); };
 const pct = (v) => (Number(v || 0) * 100).toFixed(1) + '%';
 async function api(path) {
   const res = await fetch(path, { headers: { Accept: 'application/json' } });
-  if (res.status === 401) { location.assign('/login'); throw new Error('请重新登录'); }
+  if (res.status === 401) { location.assign('/login'); throw new Error(uiText("请重新登录")); }
   if (!res.ok) {
     const body=await res.text();
     let message=body || res.statusText;
     if(res.headers.get('Content-Type')?.includes('application/json')){
       try { message=JSON.parse(body).error || message; } catch {}
     }
-    throw Object.assign(new Error(message),{status:res.status});
+    throw Object.assign(new Error(uiError(message)),{status:res.status});
   }
   const data = await res.json();
-  if (path !== '/healthz') $('#updated').textContent = '数据获取于 ' + new Date().toLocaleTimeString('zh-CN', {hour12:false});
+  if (path !== '/healthz') $('#updated').textContent = `${uiText("数据获取于")} ` + new Date().toLocaleTimeString(uiLocale, {hour12:false});
   return data;
 }
 // History changes less often than the SSE snapshots. Share cached responses
@@ -115,12 +115,12 @@ if (typeof customElements !== 'undefined' && typeof ResizeObserver !== 'undefine
 }
 function liveCards(sessions, limit = sessions.length) {
   return sessions.length ? `<task-grid class="cards">${sessions.slice().sort(sortSessions).slice(0, limit).map(sessionCard).join('')}</task-grid>`
-    : '<div class="panel empty">当前没有活跃子进程。</div>';
+    : `<div class="panel empty">${uiText("当前没有活跃子进程。")}</div>`;
 }
 
 function statePill(st) {
-  const map = { running: ['run', '运行'], waiting: ['start', '等待'], idle: ['idle', '空闲'], starting: ['start', '启动'], dead: ['dead', '已退出'] };
-  const [cls, label] = map[st] || ['', st || '未知'];
+  const map = { running: ['run', uiText("运行")], waiting: ['start', uiText("等待")], idle: ['idle', uiText("空闲")], starting: ['start', uiText("启动")], dead: ['dead', uiText("已退出")] };
+  const [cls, label] = map[st] || ['', st || uiText("未知")];
   return `<span class="pill ${cls}">${label}</span>`;
 }
 const toneColor = { muted: 'var(--muted)', blue: 'var(--blue)', orange: 'var(--orange)', yellow: 'var(--gold)', violet: 'var(--violet)', free: 'transparent' };
@@ -154,13 +154,13 @@ function connectStream() {
       state.live = {};
       for (const s of data.sessions || []) state.live[s.chatId] = s;
       state.liveAt = Date.now();
-      setConn(true, '实时正常');
-      $('#conn').title = `${data.liveSessions ?? 0} 会话 · ${data.activeTurns ?? 0} 运行中`;
+      setConn(true, uiText("实时正常"));
+      $('#conn').title = `${data.liveSessions ?? 0} ${uiText("会话 ·")} ${data.activeTurns ?? 0} ${uiText("运行中")}`;
       render(true);
     } catch (e) { /* ignore malformed frame */ }
   });
-  es.onerror = () => setConn(false, '实时重连中');
-  es.onopen = () => setConn(true, '实时已连接');
+  es.onerror = () => setConn(false, uiText("实时重连中"));
+  es.onopen = () => setConn(true, uiText("实时已连接"));
 }
 function setConn(ok, text) {
   const el = $('#conn');
@@ -171,7 +171,7 @@ function setConn(ok, text) {
 setInterval(() => {
   if (!state.liveAt) return;
   const age = Date.now() - state.liveAt;
-  if (age > 3000) setConn(false, '实时延迟 ' + Math.round(age / 1000) + 's');
+  if (age > 3000) setConn(false, `${uiText("实时延迟")} ` + Math.round(age / 1000) + 's');
 }, 1500);
 
 /* ---------- router ---------- */
@@ -336,7 +336,7 @@ function pageHeading(title, actions = '', count = null) {
 }
 
 function pageError(title, error, actions = '') {
-  return pageHeading(title, actions) + `<div class="panel empty">加载失败：${esc(error.message)}</div>`;
+  return pageHeading(title, actions) + `<div class="panel empty">${uiText("加载失败：")}${esc(error.message)}</div>`;
 }
 
 /* ---------- sessions ---------- */
@@ -350,21 +350,21 @@ function sortSessions(a, b) {
 function sortOfflineTasks(a, b) {
   const time = row => Math.max(0, Date.parse(row.lastSeen) || 0);
   return time(b) - time(a) || Number(!!b.sessionId) - Number(!!a.sessionId) ||
-    (a.card?.title || a.chatId).localeCompare(b.card?.title || b.chatId, 'zh-CN') ||
+    (a.card?.title || a.chatId).localeCompare(b.card?.title || b.chatId, uiLocale) ||
     a.chatId.localeCompare(b.chatId);
 }
 
 function sourceLabel(card) {
-  if (card?.origin === 'schedule') return '定时计划';
+  if (card?.origin === 'schedule') return uiText("定时计划");
   if (card?.origin === 'a2a') return 'A2A · '+card.instance.replace(/^\$a2a\//,'');
   if (card?.origin === 'webhook') return 'Webhook · '+card.instance;
-  if (card?.source === 'external') return '外部工单 · ' + card.instance;
-  if (card?.source === 'wecom' && card.botId) return '企业微信 · ' + card.botId;
-  return ({wecom:'企业微信机器人', dashboard:'管理后台'})[card?.source] || card?.source || '';
+  if (card?.source === 'external') return `${uiText("外部工单 ·")} ` + card.instance;
+  if (card?.source === 'wecom' && card.botId) return `${uiText("企业微信 ·")} ` + card.botId;
+  return ({wecom:uiText("企业微信机器人"), dashboard:uiText("管理后台")})[card?.source] || card?.source || '';
 }
 function wecomTag(card) {
   if (card?.source !== 'wecom') return '';
-  return ({group:'企微群聊', single:'企微私聊'})[card.chatType] || '企业微信';
+  return ({group:uiText("企微群聊"), single:uiText("企微私聊")})[card.chatType] || uiText("企业微信");
 }
 
 function displayTags(card, {forFilter = false} = {}) {
@@ -377,8 +377,8 @@ function displayTags(card, {forFilter = false} = {}) {
 function tagChips(tags, card) {
   return tags.map(tag => {
     let label = tag;
-    if (tag === card?.sourceTags?.wecomSenderId) label = '发起人 ID · ' + tag;
-    else if (tag === card?.sourceTags?.wecomSenderName) label = '发起人 · ' + tag;
+    if (tag === card?.sourceTags?.wecomSenderId) label = `${uiText("发起人 ID ·")} ` + tag;
+    else if (tag === card?.sourceTags?.wecomSenderName) label = `${uiText("发起人 ·")} ` + tag;
     return `<span class="task-tag" title="${esc(label)}">${esc(label)}</span>`;
   }).join('');
 }
@@ -400,7 +400,7 @@ async function taskRoleChoices(scope) {
   const query=new URLSearchParams({scope:'task',...scope});
   const [definitions,catalog]=await Promise.all([
     api('/api/definitions').catch(()=>null),
-    api('/api/role-packages?'+query).catch(err=>({roles:[],error:err.message || '角色包目录暂不可用。',workspaceUnavailable:err.status===400}))
+    api('/api/role-packages?'+query).catch(err=>({roles:[],error:err.message || uiText("角色包目录暂不可用。"),workspaceUnavailable:err.status===400}))
   ]);
   const packages=new Map((catalog?.roles || []).filter(pkg=>pkg.main).map(pkg=>[pkg.id,pkg]));
   const roles=[];
@@ -414,16 +414,16 @@ async function taskRoleChoices(scope) {
     if(!bound.has(pkg.id))roles.push({id:pkg.id,name:pkg.id.split('/').pop(),source:pkg.source,instruction:pkg.description});
   }
   const issues=catalog.error ? [catalog.error] : catalogIssues(catalog);
-  if(!definitions)issues.push('已保存角色暂不可用。');
+  if(!definitions)issues.push(uiText("已保存角色暂不可用。"));
   return {roles,notice:issues.join(' '),workspaceUnavailable:!!catalog.workspaceUnavailable};
 }
 
 function fillRoleOptions(select,roles,defaultValue='') {
   const groups = {
-    builtin: {label:'系统角色', options:[]},
-    project: {label:'当前工作区', options:[]},
-    user: {label:'全局角色', options:[]},
-    custom: {label:'自定义角色', options:[]}
+    builtin: {label:uiText("系统角色"), options:[]},
+    project: {label:uiText("当前工作区"), options:[]},
+    user: {label:uiText("全局角色"), options:[]},
+    custom: {label:uiText("自定义角色"), options:[]}
   };
   for(const role of roles){
     const option=new Option(role.name,role.id);
@@ -432,8 +432,8 @@ function fillRoleOptions(select,roles,defaultValue='') {
   }
   const fragment = document.createDocumentFragment();
   for (const group of Object.values(groups)) {
-    const options = group.options.sort((a,b) => a.text.localeCompare(b.text,'zh-CN'));
-    if (group === groups.builtin) options.unshift(new Option('默认 Agent',defaultValue));
+    const options = group.options.sort((a,b) => a.text.localeCompare(b.text,uiLocale));
+    if (group === groups.builtin) options.unshift(new Option(uiText("默认 Agent"),defaultValue));
     if (!options.length) continue;
     const section = document.createElement('optgroup');
     section.label = group.label;
@@ -451,13 +451,13 @@ function bindChatRoleField(dialog, taskKey) {
     const request=++generation;
     if(!select.disabled)previousGlobal=select.selectedOptions[0]?.dataset.project ? '' : select.value;
     select.disabled=true;
-    select.replaceChildren(new Option(scope?'正在读取角色…':'请先选择工作区',''));
+    select.replaceChildren(new Option(scope?uiText("正在读取角色…"):uiText("请先选择工作区"),''));
     status.textContent='';
     if(!scope)return;
     const {roles,notice,workspaceUnavailable}=await taskRoleChoices(taskKey?{task:taskKey}:scope);
     if(request!==generation || !dialog.open)return;
     if(workspaceUnavailable){
-      select.replaceChildren(new Option('工作区不可用',''));
+      select.replaceChildren(new Option(uiText("工作区不可用"),''));
       const hint=$('#workspace-hint',dialog) || status;
       hint.textContent=notice;
       return;
@@ -478,15 +478,15 @@ function showCardDialog({title, label, initial, tags, automaticTags = [], select
     <h2 id="card-dialog-title">${esc(title)}</h2>
     ${label ? `<label for="card-dialog-name">${esc(label)}</label><input id="card-dialog-name" autocomplete="off" required>` : ''}
     ${selectWorkspace ? workspaceField() : ''}
-    ${selectRole ? '<fieldset class="workspace-field"><legend>对话角色</legend><select id="chat-role-choice" aria-label="对话角色" aria-describedby="chat-role-status"><option value="">默认 Agent</option></select><small class="workspace-path" id="chat-role-status" role="status"></small></fieldset>' : ''}
-    ${automaticTags.length ? `<fieldset class="auto-tag-group"><legend>自动标签（只读）</legend><div class="card-tags">${tagChips(automaticTags)}</div></fieldset>` : ''}
-    ${tags ? `<label for="card-tag-input">${automaticTags.length ? '手动标签' : '标签'}</label><div class="tag-editor">
-      <ul class="tag-list" aria-label="已添加的标签"></ul>
-      <div class="tag-entry"><input id="card-tag-input" autocomplete="off" placeholder="输入标签，按回车添加"><button type="button" class="add-tag">添加</button></div>
+    ${selectRole ? `<fieldset class="workspace-field"><legend>${uiText("对话角色")}</legend><select id="chat-role-choice" aria-label="${uiText("对话角色")}" aria-describedby="chat-role-status"><option value="">${uiText("默认 Agent")}</option></select><small class="workspace-path" id="chat-role-status" role="status"></small></fieldset>` : ''}
+    ${automaticTags.length ? `<fieldset class="auto-tag-group"><legend>${uiText("自动标签（只读）")}</legend><div class="card-tags">${tagChips(automaticTags)}</div></fieldset>` : ''}
+    ${tags ? `<label for="card-tag-input">${automaticTags.length ? uiText("手动标签") : uiText("标签")}</label><div class="tag-editor">
+      <ul class="tag-list" aria-label="${uiText("已添加的标签")}"></ul>
+      <div class="tag-entry"><input id="card-tag-input" autocomplete="off" placeholder="${uiText("输入标签，按回车添加")}"><button type="button" class="add-tag">${uiText("添加")}</button></div>
       <span class="visually-hidden tag-feedback" role="status"></span></div>` : ''}
     ${description ? `<p id="card-dialog-description">${esc(description)}</p>` : ''}
     <p class="action-error" role="alert"></p>
-    <div class="dialog-actions"><button type="button" class="card-action">取消</button>
+    <div class="dialog-actions"><button type="button" class="card-action">${uiText("取消")}</button>
       <button type="submit" class="card-action ${label ? 'primary' : 'destructive'}">${esc(confirm)}</button></div>
   </form>`;
   const input = $('input', dialog);
@@ -516,9 +516,9 @@ function showCardDialog({title, label, initial, tags, automaticTags = [], select
     const name = input?.value.trim() || '';
     const tooLong = name !== initial && [...name].length > 80;
     const draft = tagInput?.value.trim() || '';
-    const tagError = [...draft].length > 80 ? '标签最多 80 个字符。' :
-      draft && selectedTags.length >= 12 && !selectedTags.includes(draft) ? '最多可添加 12 个标签。' : '';
-    error.textContent = tagError || (tooLong ? '名称最多可输入 80 个字符。' : '');
+    const tagError = [...draft].length > 80 ? uiText("标签最多 80 个字符。") :
+      draft && selectedTags.length >= 12 && !selectedTags.includes(draft) ? uiText("最多可添加 12 个标签。") : '';
+    error.textContent = tagError || (tooLong ? uiText("名称最多可输入 80 个字符。") : '');
     action.disabled = busy || (selectRole && $('#chat-role-choice',dialog).disabled) || !!input && (!name || tooLong || !!tagError);
     if (tagInput) $('.add-tag', dialog).disabled = busy || !draft || !!tagError;
   };
@@ -531,14 +531,14 @@ function showCardDialog({title, label, initial, tags, automaticTags = [], select
     const feedback = $('.tag-feedback', dialog);
     const paintTags = () => {
       list.innerHTML = selectedTags.map((tag, index) =>
-        `<li class="edit-tag"><span>${esc(tag)}</span><button type="button" class="tag-remove" data-index="${index}" aria-label="${esc('移除标签 ' + tag)}">×</button></li>`).join('');
+        `<li class="edit-tag"><span>${esc(tag)}</span><button type="button" class="tag-remove" data-index="${index}" aria-label="${esc(`${uiText("移除标签")} ` + tag)}">×</button></li>`).join('');
       validate();
     };
     list.onclick = event => {
       const button = event.target.closest('.tag-remove');
       if (busy || !button) return;
       const [removed] = selectedTags.splice(Number(button.dataset.index), 1);
-      feedback.textContent = '已移除标签 ' + removed;
+      feedback.textContent = `${uiText("已移除标签")} ` + removed;
       paintTags();
       tagInput.focus();
     };
@@ -547,10 +547,10 @@ function showCardDialog({title, label, initial, tags, automaticTags = [], select
       const value = tagInput.value.trim();
       if (add.disabled || !value) return;
       if (selectedTags.includes(value)) {
-        feedback.textContent = '标签已存在 ' + value;
+        feedback.textContent = `${uiText("标签已存在")} ` + value;
       } else {
         selectedTags.push(value);
-        feedback.textContent = '已添加标签 ' + value;
+        feedback.textContent = `${uiText("已添加标签")} ` + value;
       }
       tagInput.value = '';
       paintTags();
@@ -610,7 +610,7 @@ function showCardDialog({title, label, initial, tags, automaticTags = [], select
 }
 
 function newConversation(card, trigger) {
-  showCardDialog({title:'新建对话', label:'对话名称', selectRole:true,taskKey:card.key, confirm:'新建对话', pending:'创建中…',
+  showCardDialog({title:uiText("新建对话"), label:uiText("对话名称"), selectRole:true,taskKey:card.key, confirm:uiText("新建对话"), pending:uiText("创建中…"),
     submit: async (title,tags,workspaceId,roleId) => {
       const conv = await mutateCard('/api/sessions/' + encodeURIComponent(card.key) + '/conversations', 'POST', {cardId:card.id, title,roleId});
       return '#/session/' + encodeURIComponent(conv.key);
@@ -619,10 +619,10 @@ function newConversation(card, trigger) {
 
 async function mutateCard(path, method, input) {
   const response = await fetch(path, {method, headers:{'Content-Type':'application/json'}, body:JSON.stringify(input)});
-  if (response.status === 401) { location.assign('/login'); throw new Error('请重新登录'); }
+  if (response.status === 401) { location.assign('/login'); throw new Error(uiText("请重新登录")); }
   if (!response.ok) {
     const error = await response.json();
-    const failure=new Error(error.error || '操作失败');
+    const failure=new Error(uiError(error.error) || uiText("操作失败"));
     failure.status=response.status;
     throw failure;
   }
@@ -631,7 +631,7 @@ async function mutateCard(path, method, input) {
 }
 
 function createCard(trigger, initialWorkspace = '') {
-  showCardDialog({title:'新建任务', label:'任务名称', tags:[], selectWorkspace:true,selectRole:true, initialWorkspace, confirm:'新建任务', pending:'创建中…',
+  showCardDialog({title:uiText("新建任务"), label:uiText("任务名称"), tags:[], selectWorkspace:true,selectRole:true, initialWorkspace, confirm:uiText("新建任务"), pending:uiText("创建中…"),
     submit: async (title, tags, workspaceId,roleId) => {
       const card = await mutateCard('/api/sessions', 'POST', {title, tags, workspaceId,roleId});
       return '#/session/' + encodeURIComponent(card.key);
@@ -640,13 +640,13 @@ function createCard(trigger, initialWorkspace = '') {
 
 function renameCard(card, trigger) {
   const tags = card.tags || [];
-  const labels = {wecomSenderId:'发起人 ID', wecomSenderName:'发起人', wecomChatId:'群 ID', wecomGroupName:'群名'};
+  const labels = {wecomSenderId:uiText("发起人 ID"), wecomSenderName:uiText("发起人"), wecomChatId:uiText("群 ID"), wecomGroupName:uiText("群名")};
   const automaticTags = [wecomTag(card), ...Object.entries(card.sourceTags || {}).map(([key, value]) =>
     labels[key] ? labels[key] + ' · ' + value : value)].filter(Boolean);
-  showCardDialog({title:'编辑任务', label:'任务名称', initial:card.title, tags, automaticTags,
+  showCardDialog({title:uiText("编辑任务"), label:uiText("任务名称"), initial:card.title, tags, automaticTags,
     description:card.source === 'wecom' && card.chatType === 'group'
-      ? '默认使用企微群名，手动改名后会保留自定义名称。群 ID 会自动显示为标签。' : '',
-    confirm:'保存', pending:'保存中…',
+      ? uiText("默认使用企微群名，手动改名后会保留自定义名称。群 ID 会自动显示为标签。") : '',
+    confirm:uiText("保存"), pending:uiText("保存中…"),
     submit: (title, values) => {
       const tagsChanged = JSON.stringify(values) !== JSON.stringify(tags);
       if (title === card.title && !tagsChanged) return;
@@ -658,16 +658,16 @@ function renameCard(card, trigger) {
 
 function renameButton(card, enabled, detail = false) {
   return `<button type="button" class="card-action rename-action" ${detail ? 'id="rename-card"' : ''} ${enabled && !card.deleting ? '' : 'disabled'}
-    data-rename-key="${esc(card.key)}" data-card-id="${esc(card.id)}" aria-label="${esc('编辑任务：' + card.title)}" title="编辑任务">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg>${detail ? '编辑任务' : ''}
+    data-rename-key="${esc(card.key)}" data-card-id="${esc(card.id)}" aria-label="${esc(uiText("编辑任务：") + card.title)}" title="${uiText("编辑任务")}">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg>${detail ? uiText("编辑任务") : ''}
   </button>`;
 }
 
 function deleteCard(card, chatId, sessionId, trigger) {
-  const confirm = card.deleting ? '重试删除' : '删除任务';
-  const consequence = card.source === 'wecom' ? '该聊天下次发言时会创建新任务。' : '';
-  showCardDialog({title:confirm, description:`删除「${card.title || chatId}」将一并删除任务内所有对话、会话快照、录制和轮次历史。此操作无法撤销。${consequence}`,
-    confirm, pending:'删除中…', submit: async () => {
+  const confirm = card.deleting ? uiText("重试删除") : uiText("删除任务");
+  const consequence = card.source === 'wecom' ? uiText("该聊天下次发言时会创建新任务。") : '';
+  showCardDialog({title:confirm, description:`${uiText("删除「")}${card.title || chatId}${uiText("」将一并删除任务内所有对话、会话快照、录制和轮次历史。此操作无法撤销。")}${consequence}`,
+    confirm, pending:uiText("删除中…"), submit: async () => {
       try {
         await mutateCard('/api/sessions/' + encodeURIComponent(chatId), 'DELETE', {cardId:card.id, sessionId});
       } catch (e) {
@@ -682,7 +682,7 @@ function deleteCard(card, chatId, sessionId, trigger) {
 }
 
 function deleteButton(card, chatId, enabled, detail = false) {
-  const label = card.deleting ? '重试删除' : '删除任务';
+  const label = card.deleting ? uiText("重试删除") : uiText("删除任务");
   return `<button type="button" class="card-action delete-action" ${detail ? 'id="delete-card"' : ''} ${enabled ? '' : 'disabled'}
     data-delete-key="${esc(chatId)}" data-card-id="${esc(card.id)}" aria-label="${esc(label + '：' + (card.title || chatId))}" title="${label}">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -725,14 +725,14 @@ function cardSummary({row, card, status, snapshot, when, failed}) {
     <div class="card-meta">
       ${tag ? `<span class="wecom-tag" title="${esc(sourceLabel(card))}">${esc(tag)}</span>` : ''}
       ${source ? `<span class="card-source" title="${esc(source)}">${esc(source)}</span>` : ''}
-      ${model ? `<span class="card-model" title="${esc('模型：' + model)}">${esc(model)}</span>` : ''}
+      ${model ? `<span class="card-model" title="${esc(uiText("模型：") + model)}">${esc(model)}</span>` : ''}
     </div>
     ${tags.length ? `<div class="card-tags">${tagChips(tags, card)}</div>` : ''}
     <div class="card-activity">
       <span class="card-state" ${snapshot ? `title="${esc(snapshot)}"` : ''}>${status}${snapshot ? `<span class="visually-hidden">，${esc(snapshot)}</span>` : ''}</span>
-      <span>${row.turns ?? 0} 轮</span>
-      ${failed > 0 ? `<span class="card-failure">${failed} 次失败</span>` : ''}
-      ${Date.parse(when) > 0 ? `<time datetime="${esc(when)}" title="最近活动">${dt(when)}</time>` : ''}
+      <span>${uiText("{count} 轮",{count:row.turns ?? 0})}</span>
+      ${failed > 0 ? `<span class="card-failure">${failed} ${uiText("次失败")}</span>` : ''}
+      ${Date.parse(when) > 0 ? `<time datetime="${esc(when)}" title="${uiText("最近活动")}">${dt(when)}</time>` : ''}
     </div>
   </a>`, card, row.chatId);
 }
@@ -750,7 +750,7 @@ async function renderSessions() {
   let data;
   try { data = await historyAPI('/api/sessions'); }
   catch (e) {
-    if (location.hash === target) app.innerHTML = pageError('任务', e);
+    if (location.hash === target) app.innerHTML = pageError(uiText("任务"), e);
     return;
   }
   if (location.hash !== target) return;
@@ -759,7 +759,7 @@ async function renderSessions() {
 }
 
 function taskGroupHeading(title, count) {
-  return `<h2 class="task-group-heading"><span class="task-group-label">${title}<span class="task-group-count">${count}<span class="visually-hidden"> 个任务</span></span></span></h2>`;
+  return `<h2 class="task-group-heading"><span class="task-group-label">${title}<span class="task-group-count">${count}<span class="visually-hidden"> ${uiText("个任务")}</span></span></span></h2>`;
 }
 
 function paintSessions(data) {
@@ -788,12 +788,12 @@ function paintSessions(data) {
     row.turns !== 0 || row.snapshotState !== 'missing').sort(sortOfflineTasks).filter(firstForCard);
   const enteringList = !$('#sessions-live', app);
   if (enteringList) {
-    app.innerHTML = `<section class="sessions-view" id="sessions-view" aria-label="任务"><header id="sessions-heading" class="page-heading"></header>
-      <div class="task-filters" role="search" aria-label="筛选任务">
-        <label class="task-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input type="search" id="task-name-filter" aria-label="搜索任务名" placeholder="搜索任务名" autocomplete="off"></label>
-        <label class="task-select"><span aria-hidden="true">标签</span><select id="task-tag-filter" aria-label="按标签筛选"></select></label>
-        <label class="task-select"><span aria-hidden="true">来源</span><select id="source-filter" aria-label="任务来源"></select></label>
-        <button type="button" class="card-action" id="clear-task-filters">清除筛选</button>
+    app.innerHTML = `<section class="sessions-view" id="sessions-view" aria-label="${uiText("任务")}"><header id="sessions-heading" class="page-heading"></header>
+      <div class="task-filters" role="search" aria-label="${uiText("筛选任务")}">
+        <label class="task-search"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><input type="search" id="task-name-filter" aria-label="${uiText("搜索任务名")}" placeholder="${uiText("搜索任务名")}" autocomplete="off"></label>
+        <label class="task-select"><span aria-hidden="true">${uiText("标签")}</span><select id="task-tag-filter" aria-label="${uiText("按标签筛选")}"></select></label>
+        <label class="task-select"><span aria-hidden="true">${uiText("来源")}</span><select id="source-filter" aria-label="${uiText("任务来源")}"></select></label>
+        <button type="button" class="card-action" id="clear-task-filters">${uiText("清除筛选")}</button>
       </div><div id="sessions-live"></div><div id="sessions-history"></div></section>`;
     $('#sessions-view', app).onclick = event => {
       const link = event.target.closest('a.card');
@@ -802,7 +802,7 @@ function paintSessions(data) {
       }
     };
   }
-  const sourceNames = {a2a:'A2A',wecom:'企业微信机器人',dashboard:'管理后台',external:'外部工单',webhook:'Webhook',schedule:'定时计划'};
+  const sourceNames = {a2a:'A2A',wecom:uiText("企业微信机器人"),dashboard:uiText("管理后台"),external:uiText("外部工单"),webhook:'Webhook',schedule:uiText("定时计划")};
   const sources = new Set(state.sessions.map(row => row.card?.origin || row.card?.source).filter(Boolean));
   if (state.sourceFilter) sources.add(state.sourceFilter);
   const sourceOptions = [...sources].sort().map(s => `<option value="${esc(s)}">${esc(sourceNames[s] || s)}</option>`).join('');
@@ -813,24 +813,24 @@ function paintSessions(data) {
     if (autoTag) tags.add(autoTag);
   }
   if (selectedTag) tags.add(selectedTag);
-  const tagOptions = [...tags].sort((a,b) => a.localeCompare(b, 'zh-CN')).map(t =>
+  const tagOptions = [...tags].sort((a,b) => a.localeCompare(b, uiLocale)).map(t =>
     `<option value="${esc(t)}">${esc(t)}</option>`).join('');
-  paintHTML($('#sessions-heading', app), `<div class="page-title"><h1>任务</h1><span class="task-tally mono" role="status"><span id="sessions-count"></span><span id="sessions-total"></span></span><span id="sessions-presence"></span></div>
-    <div class="page-actions"><button class="card-action" id="new-card" ${data.cardManagement ? '' : 'disabled'}><span aria-hidden="true">＋</span> 新建任务</button></div>
-    ${data.cardWriteHint ? `<p class="card-write-hint">${esc(data.cardWriteHint)}</p>` : ''}`);
+  paintHTML($('#sessions-heading', app), `<div class="page-title"><h1>${uiText("任务")}</h1><span class="task-tally mono" role="status"><span id="sessions-count"></span><span id="sessions-total"></span></span><span id="sessions-presence"></span></div>
+    <div class="page-actions"><button class="card-action" id="new-card" ${data.cardManagement ? '' : 'disabled'}><span aria-hidden="true">＋</span> ${uiText("新建任务")}</button></div>
+    ${data.cardWriteHint ? `<p class="card-write-hint">${esc(uiText(data.cardWriteHint))}</p>` : ''}`);
   const matches = live.length + offline.length;
   $('#sessions-count', app).textContent = matches;
   $('#sessions-total', app).textContent = filtered ? ' / ' + seen.size : '';
   const presence = $('#sessions-presence', app);
-  presence.textContent = '实时 ' + live.length;
+  presence.textContent = `${uiText("实时")} ` + live.length;
   presence.className = live.length ? 'is-live' : '';
   const source = $('#source-filter', app);
-  paintHTML(source, '<option value="">全部</option>' + sourceOptions);
+  paintHTML(source, `<option value="">${uiText("全部")}</option>` + sourceOptions);
   source.value = state.sourceFilter || '';
   source.dataset.active = String(!!source.value);
   source.onchange = () => { state.sourceFilter = source.value; paintSessions(data); };
   const tag = $('#task-tag-filter', app);
-  paintHTML(tag, '<option value="">全部</option>' + tagOptions);
+  paintHTML(tag, `<option value="">${uiText("全部")}</option>` + tagOptions);
   tag.value = selectedTag || '';
   tag.dataset.active = String(!!tag.value);
   tag.onchange = () => { state.taskTagFilter = tag.value; paintSessions(data); };
@@ -846,10 +846,10 @@ function paintSessions(data) {
   };
   const create = $('#new-card', app);
   if (data.cardManagement && create) create.onclick = () => createCard(create);
-  paintHTML($('#sessions-live', app), live.length ? taskGroupHeading('实时任务', live.length) + liveCards(live) : '');
-  const empty = filtered ? '没有符合筛选条件的任务。' : '暂无任务。';
+  paintHTML($('#sessions-live', app), live.length ? taskGroupHeading(uiText("实时任务"), live.length) + liveCards(live) : '');
+  const empty = filtered ? uiText("没有符合筛选条件的任务。") : uiText("暂无任务。");
   paintHTML($('#sessions-history', app), offline.length
-    ? taskGroupHeading('未运行的任务', offline.length) + `<task-grid class="cards">${offline.map(offlineCard).join('')}</task-grid>`
+    ? taskGroupHeading(uiText("未运行的任务"), offline.length) + `<task-grid class="cards">${offline.map(offlineCard).join('')}</task-grid>`
     : live.length ? '' : `<div class="panel empty">${empty}</div>`);
   bindCardActions(app);
   if (enteringList && state.taskListReturn) {
@@ -865,8 +865,8 @@ function paintSessions(data) {
 
 function snapshotLabel(status, live = false) {
   if (live && (!status || status === 'present')) return '';
-  const labels = { present: '快照已保存', missing: '快照缺失', incomplete: '快照不完整', unavailable: '快照无法检查', invalid_id: '会话 ID 无效' };
-  return labels[status] || '历史';
+  const labels = { present: uiText("快照已保存"), missing: uiText("快照缺失"), incomplete: uiText("快照不完整"), unavailable: uiText("快照无法检查"), invalid_id: uiText("会话 ID 无效") };
+  return labels[status] || uiText("历史");
 }
 
 function snapshotPill(status, live = false) {
@@ -875,8 +875,8 @@ function snapshotPill(status, live = false) {
 }
 
 function offlineCard(x) {
-  const status = x.card?.deleting ? '<span class="pill">待完成删除</span>'
-    : x.card && !x.sessionId ? '<span class="pill">未启动</span>' : snapshotPill(x.snapshotState);
+  const status = x.card?.deleting ? `<span class="pill">${uiText("待完成删除")}</span>`
+    : x.card && !x.sessionId ? `<span class="pill">${uiText("未启动")}</span>` : snapshotPill(x.snapshotState);
   return cardSummary({
     row:x, card:x.card, status, when:x.lastSeen, failed:x.failed,
   });
@@ -894,7 +894,7 @@ async function renderDetail(chatId) {
   let detail;
   try { detail = await api('/api/sessions/' + encodeURIComponent(chatId) + '?results=latest&turns=' + turnPageSize()); }
   catch (e) {
-    if (state.detailChat === chatId) app.innerHTML = pageError('任务详情', e);
+    if (state.detailChat === chatId) app.innerHTML = pageError(uiText("任务详情"), e);
     return;
   }
   if (state.detailChat !== chatId) return; // navigated away meanwhile
@@ -916,32 +916,37 @@ function redirectDeletedConversation(detail) {
   return true;
 }
 
+function conversationTitle(conversation) {
+  return conversation.defaultTitle ? uiText("初始对话") : conversation.title;
+}
+
 function conversationNavigation(detail, live) {
   const manual = detail.card?.source === 'dashboard';
   if (!manual && !(detail.card?.source === 'external' && detail.conversations?.length > 1)) return '';
   const writable = manual && detail.cardManagement && !detail.card.deleting;
   const tabs = (detail.conversations || []).map(c => {
     const active = c.key === detail.chatId;
-    const deleteLabel = c.deleting ? '重试删除对话' : '删除对话';
+    const title = conversationTitle(c);
+    const deleteLabel = c.deleting ? uiText("重试删除对话") : uiText("删除对话");
     let disabledReason = '';
     if (active && writable && !c.deleting) {
       if (!detail.conversations.some(other => other.key !== c.key && !other.deleting)) {
-        disabledReason = '这是任务的最后一段对话，无法单独删除';
+        disabledReason = uiText("这是任务的最后一段对话，无法单独删除");
       } else if (live && ['starting','running','waiting'].includes(live.state)) {
-        disabledReason = '请在当前轮次结束后删除';
+        disabledReason = uiText("请在当前轮次结束后删除");
       }
     }
     const controls = active && writable ? `<span class="conversation-actions">
-      <button id="rename-conversation" type="button" title="对话改名" aria-label="${esc('对话改名：' + c.title)}" ${c.deleting ? 'disabled' : ''}>
+      <button id="rename-conversation" type="button" title="${uiText("对话改名")}" aria-label="${esc(uiText("对话改名：") + title)}" ${c.deleting ? 'disabled' : ''}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></svg></button>
-      <button id="delete-conversation" type="button" title="${disabledReason || deleteLabel}" aria-label="${esc(deleteLabel + '：' + c.title)}" ${disabledReason ? `disabled aria-description="${esc(disabledReason)}"` : ''}>
+      <button id="delete-conversation" type="button" title="${disabledReason || deleteLabel}" aria-label="${esc(deleteLabel + '：' + title)}" ${disabledReason ? `disabled aria-description="${esc(disabledReason)}"` : ''}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></button>
       </span>` : '';
-    return `<span class="conversation-tab"><a href="#/session/${encodeURIComponent(c.key)}" title="${esc(c.title)}"
-      ${active ? 'aria-current="page"' : ''}>${esc(c.title)}</a>${controls}</span>`;
+    return `<span class="conversation-tab"><a href="#/session/${encodeURIComponent(c.key)}" title="${esc(title)}"
+      ${active ? 'aria-current="page"' : ''}>${esc(title)}</a>${controls}</span>`;
   }).join('');
-  return `<nav class="conversation-nav" aria-label="任务对话"><div class="conversation-tabs">${tabs}</div>
-    ${writable ? '<button id="new-conversation" type="button"><span aria-hidden="true">＋</span> 新建对话</button>' : ''}</nav>`;
+  return `<nav class="conversation-nav" aria-label="${uiText("任务对话")}"><div class="conversation-tabs">${tabs}</div>
+    ${writable ? `<button id="new-conversation" type="button"><span aria-hidden="true">＋</span> ${uiText("新建对话")}</button>` : ''}</nav>`;
 }
 
 function paintDetail(liveOnly) {
@@ -960,39 +965,39 @@ function paintDetail(liveOnly) {
   const contextTone = contextFraction > .85 ? 'red' : contextFraction > .65 ? 'gold' : 'teal';
   const currentConversation = d.conversations?.find(c => c.key === d.chatId);
   const conversationNav = conversationNavigation(d, live);
-  const back = '<a class="backlink" href="#/sessions">← 任务</a>';
+  const back = `<a class="backlink" href="#/sessions">${uiText("← 任务")}</a>`;
   const actions = `<div class="page-actions">${back}${d.card ? renameButton(d.card, d.cardManagement, true) + deleteButton(d.card, d.chatId, d.cardManagement, true) : ''}</div>`;
   const head = pageHeading(d.card?.title || d.chatId, actions);
   const summary = `<section class="panel detail-head">
-    <div class="panel-h"><h3>会话概况</h3>${cardBadge(d.card)}</div>
+    <div class="panel-h"><h3>${uiText("会话概况")}</h3>${cardBadge(d.card)}</div>
     <div class="detail-identity">
       <div class="detail-badges">
-        <strong class="detail-model" aria-label="当前模型">${esc((live ? live.model : d.model) || '模型未知')}</strong>
-        ${(d.card && !live && !d.sessionId ? '<span class="pill">未启动</span>' : statePill(live?.state || 'dead'))}
+        <strong class="detail-model" aria-label="${uiText("当前模型")}">${esc((live ? live.model : d.model) || uiText("模型未知"))}</strong>
+        ${(d.card && !live && !d.sessionId ? `<span class="pill">${uiText("未启动")}</span>` : statePill(live?.state || 'dead'))}
         ${snapshotPill(live ? live.snapshotState : d.snapshotState, !!live)}
         ${cur ? `<span class="pill run"><span data-elapsed>${fmtDuration(Date.now() - new Date(cur.startedAt).getTime())}</span> · ${esc(cur.phase || 'running')}</span>` : ''}
       </div>
-      ${d.cardWriteHint ? `<p class="card-write-hint">${esc(d.cardWriteHint)}</p>` : ''}
+      ${d.cardWriteHint ? `<p class="card-write-hint">${esc(uiText(d.cardWriteHint))}</p>` : ''}
       <dl class="detail-meta">
-        ${currentConversation?.roleName ? '<dt>对话角色</dt><dd>'+esc(currentConversation.roleName)+'</dd>' : ''}
-        <dt>会话 ID</dt><dd>${esc((live ? live.sessionId : d.sessionId) || '—')}</dd>
-        ${d.card?.workspace ? `<dt>工作区</dt><dd><a class="backlink" href="#/workspaces/${encodeURIComponent(d.card.workspace.id)}">${esc(d.card.workspace.name)}</a></dd>` : ''}
-        <dt>工作目录</dt><dd>${esc(live?.cwd || d.workspacePath || d.card?.workspace?.path || '—')}</dd>
+        ${currentConversation?.roleName ? `<dt>${uiText("对话角色")}</dt><dd>`+esc(currentConversation.roleId==='default' ? uiText(currentConversation.roleName) : currentConversation.roleName)+'</dd>' : ''}
+        <dt>${uiText("会话 ID")}</dt><dd>${esc((live ? live.sessionId : d.sessionId) || '—')}</dd>
+        ${d.card?.workspace ? `<dt>${uiText("工作区")}</dt><dd><a class="backlink" href="#/workspaces/${encodeURIComponent(d.card.workspace.id)}">${esc(d.card.workspace.name)}</a></dd>` : ''}
+        <dt>${uiText("工作目录")}</dt><dd>${esc(live?.cwd || d.workspacePath || d.card?.workspace?.path || '—')}</dd>
       </dl>
       <dl class="detail-process">
         <div><dt>PID</dt><dd>${live?.pid || '—'}</dd></div>
-        <div><dt>重启</dt><dd>${live?.restarts ?? '—'}</dd></div>
-        <div><dt>版本</dt><dd>${esc(live?.nekocodeVersion || '—')}</dd></div>
+        <div><dt>${uiText("重启")}</dt><dd>${live?.restarts ?? '—'}</dd></div>
+        <div><dt>${uiText("版本")}</dt><dd>${esc(live?.nekocodeVersion || '—')}</dd></div>
       </dl>
     </div>
     <div class="detail-usage">
       <dl class="detail-counts">
-        <div><dt>轮次</dt><dd>${live?.turns ?? d.turns ?? 0}</dd></div>
-        <div><dt>失败</dt><dd>${live?.failedTurns ?? d.failed ?? 0}</dd></div>
-        <div><dt>输入 token</dt><dd>${fmtTokens(live?.tokens?.input ?? d.tokensIn)}</dd></div>
-        <div><dt>输出 token</dt><dd>${fmtTokens(live?.tokens?.output ?? d.tokensOut)}</dd></div>
+        <div><dt>${uiText("轮次")}</dt><dd>${live?.turns ?? d.turns ?? 0}</dd></div>
+        <div><dt>${uiText("失败")}</dt><dd>${live?.failedTurns ?? d.failed ?? 0}</dd></div>
+        <div><dt>${uiText("输入 token")}</dt><dd>${fmtTokens(live?.tokens?.input ?? d.tokensIn)}</dd></div>
+        <div><dt>${uiText("输出 token")}</dt><dd>${fmtTokens(live?.tokens?.output ?? d.tokensOut)}</dd></div>
       </dl>
-      <div class="detail-context"><span>上下文占用</span><span>${contextFraction === null ? '—' : `${fmtTokens(ctx.used)} / ${fmtTokens(ctx.budget)} · ${Math.round(contextFraction * 100)}%`}</span></div>
+      <div class="detail-context"><span>${uiText("上下文占用")}</span><span>${contextFraction === null ? '—' : `${fmtTokens(ctx.used)} / ${fmtTokens(ctx.budget)} · ${Math.round(contextFraction * 100)}%`}</span></div>
       ${contextFraction === null ? '' : `<div class="detail-meter" aria-hidden="true"><i style="width:${100*contextFraction}%;background:var(--${contextTone})"></i></div>`}
     </div>
   </section>`;
@@ -1000,25 +1005,25 @@ function paintDetail(liveOnly) {
   const left = `<div class="grid">
     <section class="panel">
       <div class="panel-h">
-        <h3>执行流水</h3>
-        <span class="faint mono" style="font-size:12px">${cur ? '本轮 · ' + ts(live.lastActivityAt) : (live?.last || turns.length ? '最近完成' : '等待运行')}</span>
+        <h3>${uiText("执行流水")}</h3>
+        <span class="faint mono" style="font-size:12px">${cur ? `${uiText("本轮 ·")} ` + ts(live.lastActivityAt) : (live?.last || turns.length ? uiText("最近完成") : uiText("等待运行"))}</span>
       </div>
       ${feedHTML(live, turns)}
     </section>
     <section class="panel">
-      <div class="panel-h"><h3>轮次明细</h3><span class="faint mono" style="font-size:12px">${turns.length} / ${totalTurns}</span></div>
+      <div class="panel-h"><h3>${uiText("轮次明细")}</h3><span class="faint mono" style="font-size:12px">${turns.length} / ${totalTurns}</span></div>
       ${turnStrip(cur ? 'cur' : 'last', cur, live?.last || turns[0])}
       ${turnsTable(turns)}
-      ${totalTurns > turns.length ? `<nav class="history-pages"><a href="#/turns/${encodeURIComponent(d.chatId)}/2">查看更早轮次 →</a></nav>` : ''}
+      ${totalTurns > turns.length ? `<nav class="history-pages"><a href="#/turns/${encodeURIComponent(d.chatId)}/2">${uiText("查看更早轮次 →")}</a></nav>` : ''}
     </section>
   </div>`;
 
   const right = `<div class="grid detail-sidebar">
     ${summary}
     <section class="panel">
-      <div class="panel-h"><h3>上下文构成</h3><span class="faint mono" style="font-size:12px">${ctx ? 'budget ' + fmtTokens(ctx.budget) : '未知'}</span></div>
+      <div class="panel-h"><h3>${uiText("上下文构成")}</h3><span class="faint mono" style="font-size:12px">${ctx ? 'budget ' + fmtTokens(ctx.budget) : uiText("未知")}</span></div>
       <div style="padding:12px 14px 14px">
-        ${ctx ? contextHTML(ctx) : `<div class="empty" style="padding:16px 0">${live && live.state === 'running' ? '正在等待上下文数据…' : '尚未收到上下文数据'}</div>`}
+        ${ctx ? contextHTML(ctx) : `<div class="empty" style="padding:16px 0">${live && live.state === 'running' ? uiText("正在等待上下文数据…") : uiText("尚未收到上下文数据")}</div>`}
       </div>
     </section>
   </div>`;
@@ -1042,7 +1047,7 @@ function paintDetail(liveOnly) {
     syncChatHistory(app.dataset.chat, d);
     const hint = $('#chat-hint', app);
     if (hint) hint.textContent = (live ? live.snapshotState : d.snapshotState) === 'missing'
-      ? '原快照缺失，空闲后发送将新建会话。' : (d.card?.source === 'external' ? '后台追问仅在本任务中显示。事件结果按来源配置投递。' : d.card?.source === 'dashboard' ? '这个任务的对话和执行结果仅在管理后台显示。' : '与企微共用此会话。本轮直接回复显示在后台，独立任务复核沿用企微投递。');
+      ? uiText("原快照缺失，空闲后发送将新建会话。") : (d.card?.source === 'external' ? uiText("后台追问仅在本任务中显示。事件结果按来源配置投递。") : d.card?.source === 'dashboard' ? uiText("这个任务的对话和执行结果仅在管理后台显示。") : uiText("与企微共用此会话。本轮直接回复显示在后台，独立任务复核沿用企微投递。"));
     paintHTML($('#detail-summary', app), head + executionPanel(d));
     paintHTML($('#detail-conversations', app), conversationNav);
     paintHTML($('#detail-panels', app), panels);
@@ -1063,13 +1068,13 @@ function paintDetail(liveOnly) {
   if (addDialog) addDialog.onclick = () => newConversation(d.card, addDialog);
   const renameThread = $('#rename-conversation', app);
   if (renameThread) renameThread.onclick = () => showCardDialog({
-    title:'对话改名', label:'对话名称', initial:currentConversation.title, confirm:'保存', pending:'保存中…',
+    title:uiText("对话改名"), label:uiText("对话名称"), initial:conversationTitle(currentConversation), confirm:uiText("保存"), pending:uiText("保存中…"),
     submit:title => mutateCard('/api/sessions/' + encodeURIComponent(d.chatId) + '/conversation', 'PATCH', {cardId:d.card.id,title})
   },renameThread);
   const deleteThread = $('#delete-conversation', app);
   if (deleteThread && !deleteThread.disabled) deleteThread.onclick = () => showCardDialog({
-    title:'删除对话', description:`将删除「${currentConversation.title}」及其绑定的 NekoCode 会话、录制和轮次历史。此操作无法撤销。`,
-    confirm:'删除对话', pending:'删除中…', submit:async () => {
+    title:uiText("删除对话"), description:`${uiText("将删除「")}${conversationTitle(currentConversation)}${uiText("」及其绑定的 NekoCode 会话、录制和轮次历史。此操作无法撤销。")}`,
+    confirm:uiText("删除对话"), pending:uiText("删除中…"), submit:async () => {
       await mutateCard('/api/sessions/' + encodeURIComponent(d.chatId) + '/conversation', 'DELETE', {cardId:d.card.id,sessionId:live?.sessionId || d.sessionId || ''});
       chatThreads.delete(chatThreadKey(d.chatId,d.card.id));
       return '#/session/' + encodeURIComponent(d.card.key);
@@ -1125,14 +1130,14 @@ async function syncChatHistory(threadId, detail) {
         history.set(turn.id, turn);
       }
       thread.local = thread.local.filter(turn => !hasRecordedReply(history, turn));
-      thread.notice = page.next ? '正在加载更早的消息…' : '';
+      thread.notice = page.next ? uiText("正在加载更早的消息…") : '';
       repaintChat(threadId);
       before = page.next;
     } while (before);
   };
   try {
     if (!history.size) {
-      thread.notice = '正在加载对话记录…';
+      thread.notice = uiText("正在加载对话记录…");
       repaintChat(threadId);
     }
     const previous = thread.synced;
@@ -1150,7 +1155,7 @@ async function syncChatHistory(threadId, detail) {
     if (active()) thread.synced = {head, total};
   } catch {
     if (active()) {
-      thread.notice = '对话记录读取失败，稍后自动重试。';
+      thread.notice = uiText("对话记录读取失败，稍后自动重试。");
       thread.retryAt = Date.now() + HISTORY_REFRESH_MS;
     }
   } finally {
@@ -1175,28 +1180,28 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
     thread = {draft:'', history:new Map(), local:[], pending:false};
     chatThreads.set(threadId, thread);
   }
-  panel.innerHTML = `<section class="panel chat-reader"><div id="detail-conversations"></div><div class="panel-h chat-heading"><div class="chat-heading-main"><h3>对话记录</h3>
-        <button type="button" id="chat-latest" aria-controls="chat-log" hidden>↓ 回到最新</button></div>
+  panel.innerHTML = `<section class="panel chat-reader"><div id="detail-conversations"></div><div class="panel-h chat-heading"><div class="chat-heading-main"><h3>${uiText("对话记录")}</h3>
+        <button type="button" id="chat-latest" aria-controls="chat-log" hidden>${uiText("↓ 回到最新")}</button></div>
       <div class="chat-toolbar">
-      ${roleSelection ? `<div class="chat-settings"><label class="model-caption" for="chat-role">角色</label><div class="chat-model">
+      ${roleSelection ? `<div class="chat-settings"><label class="model-caption" for="chat-role">${uiText("角色")}</label><div class="chat-model">
         <span id="role-current" class="model-current" aria-hidden="true"></span>
-        <select id="chat-role" aria-label="对话角色" aria-describedby="role-status" disabled></select></div><span class="model-status" id="role-status" role="status"></span></div>` : ''}
-      ${modelSelection ? `<div class="chat-settings"><span class="model-caption">模型</span><div class="chat-model">
+        <select id="chat-role" aria-label="${uiText("对话角色")}" aria-describedby="role-status" disabled></select></div><span class="model-status" id="role-status" role="status"></span></div>` : ''}
+      ${modelSelection ? `<div class="chat-settings"><span class="model-caption">${uiText("模型")}</span><div class="chat-model">
           <svg class="model-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="m10 3 7 4-7 4-7-4 7-4Zm-7 7 7 4 7-4M3 13l7 4 7-4"/></svg>
-          <span id="model-current" class="model-current" aria-hidden="true">读取模型…</span>
-          <span id="model-default" class="model-default" aria-hidden="true" hidden>默认</span>
-          <select id="chat-model" aria-label="对话模型" aria-describedby="model-status" disabled><option>正在读取模型…</option></select></div><span class="model-status" id="model-status" role="status"></span></div>` : ''}</div></div>
+          <span id="model-current" class="model-current" aria-hidden="true">${uiText("读取模型…")}</span>
+          <span id="model-default" class="model-default" aria-hidden="true" hidden>${uiText("默认")}</span>
+          <select id="chat-model" aria-label="${uiText("对话模型")}" aria-describedby="model-status" disabled><option>${uiText("正在读取模型…")}</option></select></div><span class="model-status" id="model-status" role="status"></span></div>` : ''}</div></div>
     <div class="chat-viewport">
-      <div class="chat-messages" id="chat-log" role="log" aria-label="对话记录" aria-live="polite" tabindex="0"></div>
+      <div class="chat-messages" id="chat-log" role="log" aria-label="${uiText("对话记录")}" aria-live="polite" tabindex="0"></div>
     </div></section>
-    ${writable ? `<form id="chat-form" class="panel chat-compose" aria-label="发送消息">
-      <textarea id="chat-input" aria-label="消息内容" placeholder="${cardId ? '输入消息，或直接粘贴图片…' : '输入要发给 NekoCode 的消息…'}" rows="2"></textarea>
+    ${writable ? `<form id="chat-form" class="panel chat-compose" aria-label="${uiText("发送消息")}">
+      <textarea id="chat-input" aria-label="${uiText("消息内容")}" placeholder="${cardId ? uiText("输入消息，或直接粘贴图片…") : uiText("输入要发给 NekoCode 的消息…")}" rows="2"></textarea>
       ${cardId ? '<div class="attach-list" id="attach-list"></div><div id="attach-status" role="status"></div>' : ''}
       <div class="chat-actions">
-        ${cardId ? `<button type="button" id="attach-pick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5L13.6 2.4a4 4 0 0 1 5.7 5.7l-10 10a2 2 0 0 1-2.8-2.8l9.2-9.2"/></svg>附件</button>
+        ${cardId ? `<button type="button" id="attach-pick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5L13.6 2.4a4 4 0 0 1 5.7 5.7l-10 10a2 2 0 0 1-2.8-2.8l9.2-9.2"/></svg>${uiText("附件")}</button>
           <input id="attach-input" type="file" multiple hidden>` : ''}
         <span class="chat-hint" id="chat-hint"></span>
-        <button id="chat-send" type="submit" title="发送（Ctrl 或 ⌘ + Enter）" aria-keyshortcuts="Control+Enter Meta+Enter">发送<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+        <button id="chat-send" type="submit" title="${uiText("发送（Ctrl 或 ⌘ + Enter）")}" aria-keyshortcuts="Control+Enter Meta+Enter">${uiText("发送")}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
       </div>
     </form>` : ''}`;
   const input = $('#chat-input', panel);
@@ -1226,7 +1231,7 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
   const paintFiles = () => {
     const list = $('#attach-list', panel);
     if (!list) return;
-    list.innerHTML = thread.files.map((file, i) => `<button type="button" class="attach-item" data-remove="${i}" aria-label="移除 ${esc(file.name)}"><span>${esc(file.name)}</span> ×</button>`).join('');
+    list.innerHTML = thread.files.map((file, i) => `<button type="button" class="attach-item" data-remove="${i}" aria-label="${uiText("移除")} ${esc(file.name)}"><span>${esc(file.name)}</span> ×</button>`).join('');
     list.querySelectorAll('[data-remove]').forEach(item => {
       item.onclick = () => {
         thread.files.splice(Number(item.dataset.remove), 1);
@@ -1240,9 +1245,9 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
     $('#attach-pick', panel).onclick = () => picker.click();
     const addFiles = incoming => {
       const files = thread.files.concat(incoming);
-      const error = files.length > 8 ? '一次最多发送 8 个附件' :
-        files.some(file => file.size > 20 * 1024 ** 2) ? '单个附件上限 20 MiB' :
-        files.reduce((n, file) => n + file.size, 0) > 32 * 1024 ** 2 ? '附件合计上限 32 MiB' : '';
+      const error = files.length > 8 ? uiText("一次最多发送 8 个附件") :
+        files.some(file => file.size > 20 * 1024 ** 2) ? uiText("单个附件上限 20 MiB") :
+        files.reduce((n, file) => n + file.size, 0) > 32 * 1024 ** 2 ? uiText("附件合计上限 32 MiB") : '';
       $('#attach-status', panel).textContent = error;
       if (!error) { thread.files = files; paintFiles(); }
     };
@@ -1264,7 +1269,7 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
       addFiles(images.map(file => {
         if (file.name) return file;
         const ext = file.type.slice(6).split('+')[0].replace(/[^a-z0-9]/gi, '');
-        return new File([file], '粘贴图片' + (ext ? '.' + ext : ''), {type:file.type});
+        return new File([file], uiText("粘贴图片") + (ext ? '.' + ext : ''), {type:file.type});
       }));
     };
     paintFiles();
@@ -1302,8 +1307,8 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
       const response = await fetch('/api/sessions/' + encodeURIComponent(chatId) + '/messages', {
         method:'POST', headers, body
       });
-      if (response.status === 401) throw new Error('登录已过期，请重新登录后查看轮次记录。');
-      if (!response.ok) throw new Error((await response.json()).error || '提交失败');
+      if (response.status === 401) throw new Error(uiText("登录已过期，请重新登录后查看轮次记录。"));
+      if (!response.ok) throw new Error(uiError((await response.json()).error) || uiText("提交失败"));
       const data = await readChatReply(response, edits => {
         for (const {id, text, replace} of edits) {
           thread.preview.set(id, replace ? text : (thread.preview.get(id) || '') + text);
@@ -1317,10 +1322,10 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
       sent.attachments = data.attachments;
       sent.finishedAt = Date.parse(data.finishedAt) || sent.finishedAt;
       sent.isError = data.isError;
-      sent.assistantReply = data.reply || '本轮已完成，没有文本回复。';
+      sent.assistantReply = data.reply || uiText("本轮已完成，没有文本回复。");
     } catch (err) {
       sent.partial = previewText(thread);
-      sent.requestError = err.message || '请检查轮次记录。';
+      sent.requestError = err.message || uiText("请检查轮次记录。");
     } finally {
       thread.pending = false;
       thread.local = thread.local.filter(turn => !hasRecordedReply(thread.history, turn));
@@ -1342,7 +1347,7 @@ function updateRolePicker(panel,detail,live) {
   const thread=chatThreads.get(chatThreadKey(detail.chatId, detail.card.id));
   const role=thread.changingRole || conv;
   const id=role.roleId || '';
-  const label=role.roleName || '默认 Agent';
+  const label=(role.roleId==='default' ? uiText(role.roleName) : role.roleName) || uiText("默认 Agent");
   if(panel.roleChoicesReady && !Array.from(select.options).some(o=>o.value===id)){
     select.add(new Option(label,id));
     select.lastElementChild.disabled=true;
@@ -1353,7 +1358,7 @@ function updateRolePicker(panel,detail,live) {
   const busy=thread.pending || ['starting','running','waiting'].includes(live?.state);
   const hasAlternative=panel.roleChoicesReady && Array.from(select.options).some(o=>!o.disabled && o.value!==id);
   select.disabled=!hasAlternative || busy || !!thread.changingRole || !!thread.changingModel;
-  select.parentElement.title=busy?'本轮结束后可切换角色':current;
+  select.parentElement.title=busy?uiText("本轮结束后可切换角色"):current;
   panel.classList.toggle('saving-role',!!thread.changingRole);
   select.setAttribute('aria-busy',String(!!thread.changingRole));
   $('#role-status',panel).textContent=panel.roleError || '';
@@ -1410,7 +1415,7 @@ function updateModelPicker(panel, detail, live) {
     const groups = new Map();
     for (const option of panel.catalog.models) {
       const slash = option.name.indexOf('/');
-      const provider = slash < 0 ? '已配置模型' : option.name.slice(0, slash);
+      const provider = slash < 0 ? uiText("已配置模型") : option.name.slice(0, slash);
       const alias = slash < 0 ? option.name : option.name.slice(slash + 1);
       if (!groups.has(provider)) groups.set(provider, []);
       groups.get(provider).push(`<option value="${esc(option.name)}">${esc(alias === option.model ? alias : alias + ' · ' + option.model)}</option>`);
@@ -1421,19 +1426,19 @@ function updateModelPicker(panel, detail, live) {
     const shortName = selected?.model || key.slice(key.indexOf('/') + 1);
     const defaultModel = panel.catalog.models.find(option => option.name === panel.catalog.active);
     const missing = preference && !selected;
-    paintHTML(select, `<option value="">跟随默认 · ${esc(defaultModel?.model || panel.catalog.active)}</option>${options}${missing ? `<option disabled value="${esc(preference)}">${esc(preference)}（已移除）</option>` : ''}`);
+    paintHTML(select, `<option value="">${uiText("跟随默认 ·")} ${esc(defaultModel?.model || panel.catalog.active)}</option>${options}${missing ? `<option disabled value="${esc(preference)}">${esc(preference)}${uiText("（已移除）")}</option>` : ''}`);
     select.value = preference;
     select.title = key;
-    current.textContent = missing ? shortName + '（已移除）' : shortName;
+    current.textContent = missing ? shortName + uiText("（已移除）") : shortName;
   } else {
-    current.textContent = preference || (panel.modelError ? '模型列表不可用' : '读取模型…');
+    current.textContent = preference || (panel.modelError ? uiText("模型列表不可用") : uiText("读取模型…"));
     select.title = preference;
     paintHTML(select, `<option>${esc(current.textContent)}</option>`);
   }
   select.disabled = !!detail.roleModel || !panel.catalog || busy || !!thread.changingRole || !!thread.changingModel;
-  note.textContent = detail.roleModel ? '由角色指定' : thread.changingModel ? '正在切换模型…' : panel.modelError || '';
+  note.textContent = detail.roleModel ? uiText("由角色指定") : thread.changingModel ? uiText("正在切换模型…") : panel.modelError || '';
   note.classList.toggle('role-model-note',!!detail.roleModel);
-  select.parentElement.title = busy ? '本轮完成后可更换模型' : select.title || '选择模型';
+  select.parentElement.title = busy ? uiText("本轮完成后可更换模型") : select.title || uiText("选择模型");
   $('#chat-send', panel).disabled = !!(thread.pending || thread.changingRole || thread.changingModel);
 }
 
@@ -1448,8 +1453,8 @@ function mountModelPicker(panel, detail) {
     panel.catalog = catalog;
     repaint();
   }).catch(err => {
-    panel.modelError = err.status === 501 ? '当前 NekoCode 版本不支持会话模型选择。' :
-      err.status === 503 ? err.message : '暂时无法读取模型列表。';
+    panel.modelError = err.status === 501 ? uiText("当前 NekoCode 版本不支持会话模型选择。") :
+      err.status === 503 ? err.message : uiText("暂时无法读取模型列表。");
     repaint();
   });
   select.onchange = async () => {
@@ -1489,9 +1494,9 @@ async function readChatReply(response, onPreview) {
         const frame = JSON.parse(line);
         if (frame.type === 'preview') onPreview(frame.edits);
         if (frame.type === 'result') return frame;
-        if (frame.type === 'error') throw new Error(frame.error || '请求未完成');
+        if (frame.type === 'error') throw new Error(uiError(frame.error) || uiText("请求未完成"));
       }
-      if (done) throw new Error('回复连接已中断，可在轮次明细中查看最终结果。');
+      if (done) throw new Error(uiText("回复连接已中断，可在轮次明细中查看最终结果。"));
     }
   } finally {
     reader.cancel().catch(() => {});
@@ -1519,7 +1524,7 @@ function paintChatPreview(log, thread, follow = atChatBottom(log)) {
     body.textContent = text;
   }
   $('#chat-preview', log).hidden = !text;
-  $('#chat-wait', log).textContent = text ? '正在回复…' : '等待回复…';
+  $('#chat-wait', log).textContent = text ? uiText("正在回复…") : uiText("等待回复…");
   if (follow) log.scrollTop = log.scrollHeight;
   log.onscroll();
 }
@@ -1527,7 +1532,7 @@ function paintChatPreview(log, thread, follow = atChatBottom(log)) {
 function attachmentLinks(turnId, files) {
   if (!turnId || !files?.length) return '';
   return `<div class="file-downloads">${files.map((name,i) =>
-    `<a download="${esc(name)}" href="/api/turns/${encodeURIComponent(turnId)}/attachments/${i}">下载 · ${esc(name)}</a>`).join('')}</div>`;
+    `<a download="${esc(name)}" href="/api/turns/${encodeURIComponent(turnId)}/attachments/${i}">${uiText("下载 ·")} ${esc(name)}</a>`).join('')}</div>`;
 }
 
 // A pruned recording may still have its index entry. Keep the copy received
@@ -1539,14 +1544,14 @@ function hasRecordedReply(history, turn) {
     (saved.attachments?.length || !turn.attachments?.length);
 }
 
-const turnDate = new Intl.DateTimeFormat('zh-CN', {year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
-const turnClock = new Intl.DateTimeFormat('zh-CN', {hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+const turnDate = new Intl.DateTimeFormat(uiLocale, {year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
+const turnClock = new Intl.DateTimeFormat(uiLocale, {hour:'2-digit', minute:'2-digit', hourCycle:'h23'});
 
 function chatTimeHTML(turn) {
   const stamp = turn.startedAt > 0 ? turn.startedAt : turn.finishedAt;
   const date = new Date(stamp);
   if (!(stamp > 0) || !Number.isFinite(date.getTime())) return '';
-  const label = turn.startedAt > 0 ? '开始时间' : '结束时间';
+  const label = turn.startedAt > 0 ? uiText("开始时间") : uiText("结束时间");
   const full = turnDate.format(date);
   const display = date.toDateString() === new Date().toDateString() ? turnClock.format(date) : full;
   return `<time datetime="${date.toISOString()}" title="${label} ${full}" aria-label="${label} ${full}">${display}</time>`;
@@ -1554,10 +1559,10 @@ function chatTimeHTML(turn) {
 
 function chatTurnHTML(turn, pending) {
   const files = turn.attachments?.length ? attachmentLinks(turn.id, turn.attachments) :
-    (turn.picked || []).map(name => '<div>附件：' + esc(name) + '</div>').join('');
+    (turn.picked || []).map(name => `<div>${uiText("附件：")}` + esc(name) + '</div>').join('');
   const question = esc(turn.userInput) + files;
-  const round = turn.number > 0 ? `<a class="chat-round" href="#/turn/${encodeURIComponent(turn.id)}" aria-label="查看第 ${turn.number} 轮详情">第 ${turn.number} 轮</a>` : '';
-  const meta = [question ? '<span class="chat-author">用户</span>' : '', chatTimeHTML(turn), round].filter(Boolean);
+  const round = turn.number > 0 ? `<a class="chat-round" href="#/turn/${encodeURIComponent(turn.id)}" aria-label="${uiText("查看第 {n} 轮详情",{n:turn.number})}">${uiText("第 {n} 轮",{n:turn.number})}</a>` : '';
+  const meta = [question ? `<span class="chat-author">${uiText("用户")}</span>` : '', chatTimeHTML(turn), round].filter(Boolean);
   const heading = meta.length ? `<div class="chat-meta">${meta.join('')}</div>` : '';
   const user = question ? `<div class="turnmsg user"><span class="chat-mark" aria-hidden="true">›</span><div class="turnmsg-v">${question}</div></div>` : '';
   const response = (role, body, kind = 'assistant') => {
@@ -1566,11 +1571,11 @@ function chatTurnHTML(turn, pending) {
       <div class="chat-response"><span class="${label}">${role}</span>${body}</div></div>`;
   };
   const reply = turn.assistantReply || turn.error;
-  const answer = reply ? response(turn.isError ? '执行失败' : 'NekoCode', `<div class="turnmsg-v md">${renderMarkdown(reply)}</div>`, turn.isError ? 'error' : 'assistant') : '';
-  const failure = (turn.partial ? response('部分回复', `<div class="turnmsg-v">${esc(turn.partial)}</div>`) : '') +
-    (turn.requestError ? response('请求未完成', `<div class="turnmsg-v">${esc(turn.requestError)}</div>`, 'error') : '');
-  const preview = pending ? response('NekoCode', '<div id="chat-preview" aria-live="off" hidden><div class="turnmsg-v" id="chat-preview-text"></div></div><div id="chat-wait" role="status">等待回复…</div>') : '';
-  return heading + (user + answer + failure + preview || '<p class="chat-log-status">本轮没有录制对话内容。</p>');
+  const answer = reply ? response(turn.isError ? uiText("执行失败") : 'NekoCode', `<div class="turnmsg-v md">${renderMarkdown(reply)}</div>`, turn.isError ? 'error' : 'assistant') : '';
+  const failure = (turn.partial ? response(uiText("部分回复"), `<div class="turnmsg-v">${esc(turn.partial)}</div>`) : '') +
+    (turn.requestError ? response(uiText("请求未完成"), `<div class="turnmsg-v">${esc(turn.requestError)}</div>`, 'error') : '');
+  const preview = pending ? response('NekoCode', `<div id="chat-preview" aria-live="off" hidden><div class="turnmsg-v" id="chat-preview-text"></div></div><div id="chat-wait" role="status">${uiText("等待回复…")}</div>`) : '';
+  return heading + (user + answer + failure + preview || `<p class="chat-log-status">${uiText("本轮没有录制对话内容。")}</p>`);
 }
 
 function paintChatMessages(button, log, thread, initial = false) {
@@ -1604,7 +1609,7 @@ function paintChatMessages(button, log, thread, initial = false) {
     if (html !== undefined) paintHTML(el, html);
     return el;
   }
-  if (placeholder) place('notice', 'chat-log-status', esc(thread.notice || '暂无对话记录。'));
+  if (placeholder) place('notice', 'chat-log-status', esc(thread.notice || uiText("暂无对话记录。")));
   for (const turn of turns) {
     const el = place(turn.localKey || 'turn:' + turn.id, 'chat-turn');
     if (el.renderedTurn !== turn || local.has(turn)) {
@@ -1673,10 +1678,10 @@ function contextHTML(ctx) {
   return `<div class="stack">${stack}</div>
     <div class="seglist">${rows}</div>
     <div class="gauge" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line-soft)">
-      <div class="g"><span>上下文</span><div class="t"><i style="width:${Math.min(100, Math.round((ctx.percentUsed || 0) * 100))}%;background:var(--teal)"></i></div><span class="v">${Math.round((ctx.percentUsed || 0) * 100)}%</span></div>
-      <div class="g"><span>缓存命中</span><div class="t"><i style="width:${cachePct}%;background:var(--gold)"></i></div><span class="v">${cachePct}%</span></div>
-      <div class="g"><span>消息</span><div class="t"><i style="width:100%;background:var(--blue);opacity:.35"></i></div><span class="v">${ctx.messageCount ?? 0}</span></div>
-      <div class="g"><span>压缩</span><div class="t"><i style="width:100%;background:var(--violet);opacity:.35"></i></div><span class="v">${ctx.compactCount ?? 0}×</span></div>
+      <div class="g"><span>${uiText("上下文")}</span><div class="t"><i style="width:${Math.min(100, Math.round((ctx.percentUsed || 0) * 100))}%;background:var(--teal)"></i></div><span class="v">${Math.round((ctx.percentUsed || 0) * 100)}%</span></div>
+      <div class="g"><span>${uiText("缓存命中")}</span><div class="t"><i style="width:${cachePct}%;background:var(--gold)"></i></div><span class="v">${cachePct}%</span></div>
+      <div class="g"><span>${uiText("消息")}</span><div class="t"><i style="width:100%;background:var(--blue);opacity:.35"></i></div><span class="v">${ctx.messageCount ?? 0}</span></div>
+      <div class="g"><span>${uiText("压缩")}</span><div class="t"><i style="width:100%;background:var(--violet);opacity:.35"></i></div><span class="v">${ctx.compactCount ?? 0}×</span></div>
     </div>`;
 }
 
@@ -1692,8 +1697,8 @@ function feedHTML(live, turns) {
     // shown in the header, so say what happened instead of implying a gap.
     const phase = cur?.phase || '';
     const hint = running
-      ? (phase ? `正在 <b>${esc(phase)}</b>，尚未调用工具。` : '等待运行事件…')
-      : '最近一轮没有记录工具活动。';
+      ? (phase ? `${uiText("正在")} <b>${esc(phase)}</b>${uiText("，尚未调用工具。")}` : uiText("等待运行事件…"))
+      : uiText("最近一轮没有记录工具活动。");
     return `<div class="empty" style="padding:26px">${hint}</div>`;
   }
   const icons = { tool: '⌕', thinking: '✳', phase: '◈', error: '!', subagent: '❖', notice: '·' };
@@ -1701,15 +1706,15 @@ function feedHTML(live, turns) {
     const isTool = a.kind === 'tool' || a.kind === 'error';
     const detail = a.detail ? ` <span class="faint mono">· ${esc(a.detail)}</span>` : '';
     const body = isTool
-      ? `工具 <code>${esc(a.name || '?')}</code>${detail}`
-      : a.kind === 'phase' ? `阶段 <b>${esc(a.name)}</b>`
-      : a.kind === 'thinking' ? `推理 <span class="faint">· ${esc(a.detail || '')}</span>`
+      ? `${uiText("工具")} <code>${esc(a.name || '?')}</code>${detail}`
+      : a.kind === 'phase' ? `${uiText("阶段")} <b>${esc(a.name)}</b>`
+      : a.kind === 'thinking' ? `${uiText("推理")} <span class="faint">· ${esc(a.detail || '')}</span>`
       : `<b>${esc(a.name || a.kind)}</b> ${esc(a.detail || '')}`;
     return `<div class="ev ${esc(a.kind)}">
       <span class="t">${ts(a.at)}</span>
       <span class="i">${icons[a.kind] || '·'}</span>
-      <span class="m">${body}${a.isError ? ' <span class="faint">· 失败</span>' : ''}</span>
-      <span class="d">${a.inProgress ? '执行中' : a.durationMs == null ? '—' : fmtMs(a.durationMs)}</span>
+      <span class="m">${body}${a.isError ? ` <span class="faint">${uiText("· 失败")}</span>` : ''}</span>
+      <span class="d">${a.inProgress ? uiText("执行中") : a.durationMs == null ? '—' : fmtMs(a.durationMs)}</span>
     </div>`;
   }).join('');
   return `<div class="feed" data-scroll="feed">${rows}</div>`;
@@ -1718,8 +1723,8 @@ function feedHTML(live, turns) {
 // stopPill renders the terminal state badge for one turn.
 function stopPill(t) {
   return t.isError
-    ? `<span class="pill bad" title="${esc(t.stopReason || 'error')}">${esc(({cancelled:'已取消',error:'执行失败',error_during_execution:'执行失败'})[t.stopReason] || '执行失败')}</span>`
-    : `<span class="pill ok" title="${esc(t.stopReason || 'success')}">${esc(({success:'已完成',completed:'已完成',cancelled:'已取消',max_steps:'达到步数上限'})[t.stopReason] || t.stopReason || '已完成')}</span>`;
+    ? `<span class="pill bad" title="${esc(t.stopReason || 'error')}">${esc(({cancelled:uiText("已取消"),error:uiText("执行失败"),error_during_execution:uiText("执行失败")})[t.stopReason] || uiText("执行失败"))}</span>`
+    : `<span class="pill ok" title="${esc(t.stopReason || 'success')}">${esc(({success:uiText("已完成"),completed:uiText("已完成"),cancelled:uiText("已取消"),max_steps:uiText("达到步数上限")})[t.stopReason] || t.stopReason || uiText("已完成"))}</span>`;
 }
 
 // turnCells renders the cells every turn table shares. Column variants that
@@ -1740,11 +1745,11 @@ function turnCells(t, whenFmt) {
 // history does not stretch the whole page. The scroll position survives the
 // per-snapshot repaint through data-scroll.
 function turnsTable(turns, whenFmt = ts) {
-  if (!turns.length) return '<div class="empty">还没有完成的轮次。</div>';
+  if (!turns.length) return `<div class="empty">${uiText("还没有完成的轮次。")}</div>`;
   const rows = turns.map((t) => `<tr class="clickable" data-turn="${esc(t.id)}">${turnCells(t, whenFmt)}<td>${stopPill(t)}</td></tr>`).join('');
   return `<div class="tablescroll" data-scroll="turns"><table>
-    <thead><tr><th>时间</th><th class="r">耗时</th><th class="r">步数</th><th class="r">工具</th>
-      <th class="r">输入</th><th class="r">缓存</th><th class="r">输出</th><th class="r">上下文</th><th>状态</th></tr></thead>
+    <thead><tr><th>${uiText("时间")}</th><th class="r">${uiText("耗时")}</th><th class="r">${uiText("步数")}</th><th class="r">${uiText("工具")}</th>
+      <th class="r">${uiText("输入")}</th><th class="r">${uiText("缓存")}</th><th class="r">${uiText("输出")}</th><th class="r">${uiText("上下文")}</th><th>${uiText("状态")}</th></tr></thead>
     <tbody>${rows}</tbody></table></div>`;
 }
 
@@ -1758,27 +1763,27 @@ function turnStrip(kind, cur, last) {
   if (kind === 'cur' && cur) {
     const elapsed = fmtDuration(Date.now() - new Date(cur.startedAt).getTime());
     return `<div class="turnstrip">
-      <span class="state">● 运行中</span>
-      <span class="cell"><span class="k">已用</span> <span class="v" data-elapsed>${elapsed}</span></span>
-      ${cell('阶段', cur.phase || '—')}
-      ${cell('工具', `${cur.toolCalls ?? 0} 次`)}
+      <span class="state">${uiText("● 运行中")}</span>
+      <span class="cell"><span class="k">${uiText("已用")}</span> <span class="v" data-elapsed>${elapsed}</span></span>
+      ${cell(uiText("阶段"), cur.phase || '—')}
+      ${cell(uiText("工具"), `${cur.toolCalls ?? 0} ${uiText("次")}`)}
       <span class="sep"></span>
-      <span class="k mono">token 完成后结算</span>
+      <span class="k mono">${uiText("token 完成后结算")}</span>
     </div>`;
   }
   if (!last) {
-    return `<div class="turnstrip"><span class="k">还没有完成的轮次。</span></div>`;
+    return `<div class="turnstrip"><span class="k">${uiText("还没有完成的轮次。")}</span></div>`;
   }
   const failed = last.isError;
   const total = (last.usage?.turnInput || 0) + (last.usage?.turnOutput || 0);
   return `<div class="turnstrip">
-    <span class="state ${failed ? 'err' : ''}">${failed ? '✕ 最近一轮失败' : '✓ 最近一轮'}</span>
-    ${cell('耗时', fmtMs(last.durationMs))}
-    ${cell('工具', `${last.toolCalls ?? 0} 次${last.toolErrors ? ` / ${last.toolErrors} 失败` : ''}`)}
+    <span class="state ${failed ? 'err' : ''}">${failed ? uiText("✕ 最近一轮失败") : uiText("✓ 最近一轮")}</span>
+    ${cell(uiText("耗时"), fmtMs(last.durationMs))}
+    ${cell(uiText("工具"), `${last.toolCalls ?? 0} ${uiText("次")}${last.toolErrors ? ` / ${last.toolErrors} ${uiText("失败")}` : ''}`)}
     ${cell('token', fmtTokens(total))}
-    ${cell('缓存命中', hit(last))}
+    ${cell(uiText("缓存命中"), hit(last))}
     <span class="sep"></span>
-    ${cell('结束', ts(last.finishedAt))}
+    ${cell(uiText("结束"), ts(last.finishedAt))}
   </div>`;
 }
 
@@ -1795,13 +1800,13 @@ function hit(t) {
 async function renderTurn(id) {
   const app = $('#app');
   const target = location.hash;
-  const back = '<a href="#/turns" class="backlink">← 轮次</a>';
-  app.innerHTML = pageHeading('轮次详情', back) + '<div class="panel empty">加载中…</div>';
+  const back = `<a href="#/turns" class="backlink">${uiText("← 轮次")}</a>`;
+  app.innerHTML = pageHeading(uiText("轮次详情"), back) + `<div class="panel empty">${uiText("加载中…")}</div>`;
 
   let data;
   try { data = await api('/api/turns/' + encodeURIComponent(id)); }
   catch (e) {
-    if (location.hash === target) app.innerHTML = pageError('轮次详情', e, back);
+    if (location.hash === target) app.innerHTML = pageError(uiText("轮次详情"), e, back);
     return;
   }
   if (location.hash !== target) return;
@@ -1810,8 +1815,8 @@ async function renderTurn(id) {
   const usage = t.usage || {};
   const total = (usage.turnInput ?? 0) + (usage.turnOutput ?? 0);
 
-  const links = `<div class="page-actions">${back}<a href="#/session/${encodeURIComponent(t.chatId)}" class="backlink">所属会话 →</a></div>`;
-  app.innerHTML = `${pageHeading('轮次详情', links)}
+  const links = `<div class="page-actions">${back}<a href="#/session/${encodeURIComponent(t.chatId)}" class="backlink">${uiText("所属会话 →")}</a></div>`;
+  app.innerHTML = `${pageHeading(uiText("轮次详情"), links)}
 
     <div class="panel turnsummary">
       <div class="turnsummary-main">
@@ -1820,30 +1825,30 @@ async function renderTurn(id) {
         <span class="faint mono turnwhen">${dt(t.startedAt)} → ${dt(t.finishedAt)} · ${fmtMs(t.durationMs)}</span>
       </div>
       <div class="turnsplit">
-        <div class="turnstat"><span class="label">步数</span><span class="v mono">${t.stepCount ?? 0}</span></div>
-        <div class="turnstat"><span class="label">工具</span><span class="v mono">${t.toolCalls ?? 0}${t.toolErrors ? ` <span class="err">${t.toolErrors}✗</span>` : ''}</span></div>
-        <div class="turnstat"><span class="label">输入</span><span class="v mono">${fmtTokens(usage.turnInput)}</span></div>
-        <div class="turnstat"><span class="label">缓存</span><span class="v mono teal">${fmtTokens(usage.turnCached)}</span></div>
-        <div class="turnstat"><span class="label">输出</span><span class="v mono blue">${fmtTokens(usage.turnOutput)}</span></div>
-        <div class="turnstat"><span class="label">合计</span><span class="v mono">${fmtTokens(total)}</span></div>
-        <div class="turnstat"><span class="label">上下文</span><span class="v mono">${fmtTokens(usage.contextTokens)}</span></div>
-        ${t.model ? `<div class="turnstat"><span class="label">模型</span><span class="v mono">${esc(t.model)}</span></div>` : ''}
+        <div class="turnstat"><span class="label">${uiText("步数")}</span><span class="v mono">${t.stepCount ?? 0}</span></div>
+        <div class="turnstat"><span class="label">${uiText("工具")}</span><span class="v mono">${t.toolCalls ?? 0}${t.toolErrors ? ` <span class="err">${t.toolErrors}✗</span>` : ''}</span></div>
+        <div class="turnstat"><span class="label">${uiText("输入")}</span><span class="v mono">${fmtTokens(usage.turnInput)}</span></div>
+        <div class="turnstat"><span class="label">${uiText("缓存")}</span><span class="v mono teal">${fmtTokens(usage.turnCached)}</span></div>
+        <div class="turnstat"><span class="label">${uiText("输出")}</span><span class="v mono blue">${fmtTokens(usage.turnOutput)}</span></div>
+        <div class="turnstat"><span class="label">${uiText("合计")}</span><span class="v mono">${fmtTokens(total)}</span></div>
+        <div class="turnstat"><span class="label">${uiText("上下文")}</span><span class="v mono">${fmtTokens(usage.contextTokens)}</span></div>
+        ${t.model ? `<div class="turnstat"><span class="label">${uiText("模型")}</span><span class="v mono">${esc(t.model)}</span></div>` : ''}
       </div>
-      ${t.isError && t.error ? `<div class="turnerr"><span class="pill bad">错误</span><span class="mono">${esc(t.error)}</span></div>` : ''}
+      ${t.isError && t.error ? `<div class="turnerr"><span class="pill bad">${uiText("错误")}</span><span class="mono">${esc(t.error)}</span></div>` : ''}
     </div>
 
     <div class="panel turnpanel">
-      <div class="panel-h"><h3>对话</h3></div>
+      <div class="panel-h"><h3>${uiText("对话")}</h3></div>
       <div class="turnbody">
-        ${data.userInput || data.attachments?.length ? `<div class="turnmsg"><div class="turnmsg-k">用户</div><div class="turnmsg-v">${esc(data.userInput || '')}${attachmentLinks(t.id,data.attachments)}</div></div>` : ''}
-        ${data.assistantReply ? `<div class="turnmsg"><div class="turnmsg-k">回复</div><div class="turnmsg-v md">${renderMarkdown(data.assistantReply)}</div></div>` : ''}
-        ${(!data.userInput && !data.assistantReply && !data.attachments?.length) ? '<div class="empty">该轮次没有录制消息内容（早期数据，或录制文件已被清理）。</div>' : ''}
+        ${data.userInput || data.attachments?.length ? `<div class="turnmsg"><div class="turnmsg-k">${uiText("用户")}</div><div class="turnmsg-v">${esc(data.userInput || '')}${attachmentLinks(t.id,data.attachments)}</div></div>` : ''}
+        ${data.assistantReply ? `<div class="turnmsg"><div class="turnmsg-k">${uiText("回复")}</div><div class="turnmsg-v md">${renderMarkdown(data.assistantReply)}</div></div>` : ''}
+        ${(!data.userInput && !data.assistantReply && !data.attachments?.length) ? `<div class="empty">${uiText("该轮次没有录制消息内容（早期数据，或录制文件已被清理）。")}</div>` : ''}
       </div>
     </div>
 
     <div class="panel turnpanel">
-      <div class="panel-h"><h3>执行流水</h3><span class="faint mono" style="font-size:12px">${acts.length} 条 · 最新在前</span></div>
-      ${acts.length ? `<div class="evlist">${acts.map(activityRow).join('')}</div>` : '<div class="empty">没有记录工具活动。</div>'}
+      <div class="panel-h"><h3>${uiText("执行流水")}</h3><span class="faint mono" style="font-size:12px">${acts.length} ${uiText("条 · 最新在前")}</span></div>
+      ${acts.length ? `<div class="evlist">${acts.map(activityRow).join('')}</div>` : `<div class="empty">${uiText("没有记录工具活动。")}</div>`}
     </div>`;
 }
 
@@ -1979,7 +1984,7 @@ function activityRow(a) {
       <span class="k">${ts(a.at)}</span>
       <span><span class="pill ${kind}">${esc(a.kind || '—')}</span></span>
       <span class="c">${esc(label)}${detail}</span>
-      <span class="d">${a.inProgress ? '执行中' : a.durationMs == null ? '—' : fmtMs(a.durationMs)}</span>
+      <span class="d">${a.inProgress ? uiText("执行中") : a.durationMs == null ? '—' : fmtMs(a.durationMs)}</span>
     </div>`;
 }
 
@@ -1989,10 +1994,10 @@ async function renderTurnHistory(filter, page) {
   const byChat = filter.chatId !== undefined;
   const key = encodeURIComponent(filter.chatId || '');
   const base = byChat ? '#/turns/'+key : '#/failed-turns/'+filter.from+'/'+filter.to;
-  const title = byChat ? '轮次明细' : '失败轮次';
-  const back = byChat ? `<a class="backlink" href="#/session/${key}">返回会话</a>` : '<a class="backlink" href="#/overview">返回概览</a>';
+  const title = byChat ? uiText("轮次明细") : uiText("失败轮次");
+  const back = byChat ? `<a class="backlink" href="#/session/${key}">${uiText("返回会话")}</a>` : `<a class="backlink" href="#/overview">${uiText("返回概览")}</a>`;
   if (!byChat && ![filter.from,filter.to].every(n => /^\d+$/.test(n))) {
-    app.innerHTML = pageError(title,new Error('时间范围无效'),back); return;
+    app.innerHTML = pageError(title,new Error(uiText("时间范围无效")),back); return;
   }
   const query = byChat ? 'chatId='+key : 'failed=1&from='+filter.from+'&to='+filter.to;
   let data;
@@ -2003,9 +2008,9 @@ async function renderTurnHistory(filter, page) {
   if (page > pages) { location.hash = base+'/'+pages; return; }
   const period = byChat ? '' : `<p class="page-note">${dt(Number(filter.from))} — ${dt(Number(filter.to))}</p>`;
   app.innerHTML = pageHeading(title,back,data.total) + period +
-    `<section class="panel">${turnsTable(data.turns || [],byChat ? ts : dt)}<nav class="history-pages" aria-label="历史轮次分页">
-      ${page > 1 ? `<a href="${base}/${page-1}">上一页</a>` : ''}
-      <span>${page} / ${pages}</span>${page < pages ? `<a href="${base}/${page+1}">下一页</a>` : ''}
+    `<section class="panel">${turnsTable(data.turns || [],byChat ? ts : dt)}<nav class="history-pages" aria-label="${uiText("历史轮次分页")}">
+      ${page > 1 ? `<a href="${base}/${page-1}">${uiText("上一页")}</a>` : ''}
+      <span>${page} / ${pages}</span>${page < pages ? `<a href="${base}/${page+1}">${uiText("下一页")}</a>` : ''}
     </nav></section>`;
   bindTurnRows(app);
 }
@@ -2015,15 +2020,15 @@ async function renderTurns() {
   const target = location.hash;
   let data;
   try { data = await api('/api/turns?hours=168&limit=100'); } catch (e) {
-    if (location.hash === target) app.innerHTML = pageError('轮次', e);
+    if (location.hash === target) app.innerHTML = pageError(uiText("轮次"), e);
     return;
   }
   if (location.hash !== target) return;
   const turns = data.turns || [];
-  app.innerHTML = `${pageHeading('轮次', '<span class="page-note">近 7 天 · 最多显示 100 条</span>', data.total ?? turns.length)}
-    <div class="panel table-overflow" tabindex="0" aria-label="轮次列表，可横向滚动">${turns.length ? `<table>
-      <thead><tr><th>结束</th><th>会话</th><th class="r">耗时</th><th class="r">步数</th><th class="r">工具</th>
-        <th class="r">输入</th><th class="r">缓存</th><th class="r">输出</th><th>状态</th></tr></thead>
+  app.innerHTML = `${pageHeading(uiText("轮次"), `<span class="page-note">${uiText("近 7 天 · 最多显示 100 条")}</span>`, data.total ?? turns.length)}
+    <div class="panel table-overflow" tabindex="0" aria-label="${uiText("轮次列表，可横向滚动")}">${turns.length ? `<table>
+      <thead><tr><th>${uiText("结束")}</th><th>${uiText("会话")}</th><th class="r">${uiText("耗时")}</th><th class="r">${uiText("步数")}</th><th class="r">${uiText("工具")}</th>
+        <th class="r">${uiText("输入")}</th><th class="r">${uiText("缓存")}</th><th class="r">${uiText("输出")}</th><th>${uiText("状态")}</th></tr></thead>
       <tbody>${turns.map((t) => `<tr class="clickable" data-turn="${esc(t.id)}">
         <td class="mono">${dt(t.finishedAt)}</td>
         <td class="mono">${esc(t.chatId)}</td>
@@ -2034,7 +2039,7 @@ async function renderTurns() {
         <td class="num" style="color:var(--teal)">${fmtTokens(t.usage?.turnCached)}</td>
         <td class="num" style="color:var(--blue)">${fmtTokens(t.usage?.turnOutput)}</td>
         <td>${stopPill(t)}</td>
-      </tr>`).join('')}</tbody></table>` : '<div class="empty">还没有轮次记录。</div>'}</div>`;
+      </tr>`).join('')}</tbody></table>` : `<div class="empty">${uiText("还没有轮次记录。")}</div>`}</div>`;
 
   // A row opens its own page: the turn's conversation and execution trace need
   // the whole width, and folding them into the list would push the table around.
@@ -2049,12 +2054,12 @@ async function renderTurns() {
 // Event kinds carry machine names; the log shows a label and a tone so the
 // difference between a normal exit and a failure is visible at a glance.
 const EVENT_KINDS = {
-  session_started: { label: '进程启动', tone: 'ok' },
-  session_start_failed: { label: '启动失败', tone: 'bad' },
-  session_resume_failed: { label: '恢复失败', tone: 'bad' },
-  session_detached: { label: '解除会话绑定', tone: 'idle' },
-  session_reaped: { label: '空闲回收', tone: 'idle' },
-  session_exited: { label: '进程退出', tone: '' },
+  session_started: { label: uiText("进程启动"), tone: 'ok' },
+  session_start_failed: { label: uiText("启动失败"), tone: 'bad' },
+  session_resume_failed: { label: uiText("恢复失败"), tone: 'bad' },
+  session_detached: { label: uiText("解除会话绑定"), tone: 'idle' },
+  session_reaped: { label: uiText("空闲回收"), tone: 'idle' },
+  session_exited: { label: uiText("进程退出"), tone: '' },
 };
 
 async function renderEvents() {
@@ -2062,7 +2067,7 @@ async function renderEvents() {
   const target = location.hash;
   let data;
   try { data = await api('/api/events?limit=500'); } catch (e) {
-    if (location.hash === target) app.innerHTML = pageError('事件', e);
+    if (location.hash === target) app.innerHTML = pageError(uiText("事件"), e);
     return;
   }
   if (location.hash !== target) return;
@@ -2076,12 +2081,13 @@ async function renderEvents() {
         <span class="d" title="${esc(e.detail)}">${esc(e.detail || '')}</span>
       </div>`;
   }).join('');
-  app.innerHTML = `${pageHeading('事件', '<span class="page-note">最近 500 条生命周期事件 · 最新在前</span>', events.length)}
-    ${events.length ? `<div class="evlist events-list">${rows}</div>` : '<div class="panel empty">还没有事件。</div>'}`;
+  app.innerHTML = `${pageHeading(uiText("事件"), `<span class="page-note">${uiText("最近 500 条生命周期事件 · 最新在前")}</span>`, events.length)}
+    ${events.length ? `<div class="evlist events-list">${rows}</div>` : `<div class="panel empty">${uiText("还没有事件。")}</div>`}`;
 }
 
 /* ---------- boot ---------- */
 document.addEventListener('DOMContentLoaded', () => {
+  initLanguageSwitch(() => Array.from(chatThreads.values()).some(thread => thread.draft || thread.files?.length) || document.querySelector('#result-note')?.value);
   connectStream();
   route();
   setInterval(() => {

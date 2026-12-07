@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="{{if .Chinese}}zh-CN{{else}}en{{end}}">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>登录 · NekoDispatch</title>
+  <title>{{if .Chinese}}登录 · NekoDispatch{{else}}Sign in · NekoDispatch{{end}}</title>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body class="login-page">
@@ -13,19 +13,20 @@
         <path d="M6 12 L7.5 4.5 L13 8.5 H19 L24.5 4.5 L26 12 C28 15 28 21 26 24 C24 28 20 29 16 29 C12 29 8 28 6 24 C4 21 4 15 6 12 Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
         <circle cx="12" cy="17" r="1.6" fill="currentColor"/><circle cx="20" cy="17" r="1.6" fill="currentColor"/>
       </svg>
-      <span class="brand-name">NekoDispatch</span><span class="brand-sub">任务协作平台</span>
+      <span class="brand-name">NekoDispatch</span><span class="brand-sub">{{if .Chinese}}任务协作平台{{else}}Task dashboard{{end}}</span>
     </div>
+    {{if .Chinese}}<a class="language-switch" href="/login?lang=en" lang="en" hreflang="en">English</a>{{else}}<a class="language-switch" href="/login?lang=zh-CN" lang="zh-CN" hreflang="zh-CN">简体中文</a>{{end}}
   </header>
   <main class="login-main">
     <section class="login-panel" aria-labelledby="login-title">
-      <h1 id="login-title">登录观测面板</h1>
-      <p id="login-help">请输入此面板配置的访问令牌。</p>
+      <h1 id="login-title">{{if .Chinese}}登录观测面板{{else}}Sign in to the dashboard{{end}}</h1>
+      <p id="login-help">{{if .Chinese}}请输入此面板配置的访问令牌。{{else}}Enter the access token configured for this dashboard.{{end}}</p>
       <form method="post" action="/login">
-        <label for="login-token">访问令牌</label>
+        <label for="login-token">{{if .Chinese}}访问令牌{{else}}Access token{{end}}</label>
         <input id="login-token" name="token" type="password" autocomplete="current-password"
-               required autofocus aria-describedby="login-help{{if .}} login-error{{end}}"{{if .}} aria-invalid="true"{{end}}>
-        <p id="login-error" class="login-error"{{if .}} role="alert"{{end}}>{{if .}}令牌不正确，请重新输入。{{end}}</p>
-        <button type="submit">进入面板 <span aria-hidden="true">→</span></button>
+               required autofocus aria-describedby="login-help{{if .Invalid}} login-error{{end}}"{{if .Invalid}} aria-invalid="true"{{end}}>
+        <p id="login-error" class="login-error"{{if .Invalid}} role="alert"{{end}}>{{if .Invalid}}{{if .Chinese}}令牌不正确，请重新输入。{{else}}Incorrect token. Try again.{{end}}{{end}}</p>
+        <button type="submit">{{if .Chinese}}进入面板{{else}}Sign in{{end}} <span aria-hidden="true">→</span></button>
       </form>
     </section>
   </main>

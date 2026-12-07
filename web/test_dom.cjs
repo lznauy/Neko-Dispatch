@@ -34,17 +34,17 @@ class Element {
   setAttribute(name,value) { (this.attributes ??= {})[name] = String(value); }
   removeAttribute(name) { if (this.attributes) delete this.attributes[name]; }
 }
-function dashboard(fetch, hash = '#/overview') {
+function dashboard(fetch, hash = '#/overview', locale = 'zh-CN', search = '') {
   const app = new Element();
   let now = 100000;
   class Clock extends Date { static now() { return now; } }
   const context = vm.createContext({
-    Date: Clock, setInterval: () => 0, clearInterval: () => {},
-    document: {createElement: () => new Element(), querySelector: () => app, querySelectorAll: () => [], addEventListener: () => {}},
-    window: {addEventListener: () => {}}, location: {hash, search: ''},
+    URL, Date: Clock, setInterval: () => 0, clearInterval: () => {},
+    document: {cookie: 'nekodispatch_locale=' + locale, createElement: () => new Element(), querySelector: () => app, querySelectorAll: () => [], addEventListener: () => {}},
+    window: {addEventListener: () => {}}, location: new URL('http://localhost/' + search + hash),
     fetch: async (path, options) => ({ok: true, status: 200, json: async () => fetch(path, options)}),
   });
-  for (const file of ['app.js','overview.js','results.js']) vm.runInContext(fs.readFileSync(__dirname + '/static/' + file, 'utf8'), context);
+  for (const file of ['locale-en.js','i18n.js','app.js','overview.js','results.js']) vm.runInContext(fs.readFileSync(__dirname + '/static/' + file, 'utf8'), context);
   return {app, context, run: (code) => vm.runInContext(code, context), advance: (ms) => { now += ms; }};
 }
 module.exports = {dashboard};

@@ -100,3 +100,42 @@ func TestLocalDashboardAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestLoginLanguagePreference(t *testing.T) {
+	s := NewServer(nil, NewLive(), nil, "secret", "", nil)
+	h := s.Handler()
+	get := func(path string, cookie *http.Cookie) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := get("/login", nil); w.Code != 200 || !strings.Contains(w.Body.String(), `<html lang="en">`) {
+		t.Fatal("sign-in page should default to English")
+	}
+	chinese := get("/login?lang=zh-CN", nil)
+	if !strings.Contains(chinese.Body.String(), "登录观测面板") || len(chinese.Result().Cookies()) != 1 {
+		t.Fatal("language switch did not render Chinese and save the preference")
+	}
+	preference := chinese.Result().Cookies()[0]
+	if preference.Name != "nekodispatch_locale" || preference.Path != "/" || preference.MaxAge <= 0 {
+		t.Fatalf("unexpected language preference %+v", preference)
+	}
+	if w := get("/login?lang=invalid", preference); !strings.Contains(w.Body.String(), `<html lang="zh-CN">`) {
+		t.Fatal("invalid preference should preserve saved language")
+	}
+	r := httptest.NewRequest(http.MethodPost, "/login", strings.NewReader("token=wrong"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.AddCookie(preference)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized || !strings.Contains(w.Body.String(), "令牌不正确") {
+		t.Fatal("rejected credentials should show an error in the saved language")
+	}
+	if w := get("/login?lang=en", preference); !strings.Contains(w.Body.String(), "Sign in to the dashboard") {
+		t.Fatal("could not switch back to English")
+	}
+}

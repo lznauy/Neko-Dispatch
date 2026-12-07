@@ -119,7 +119,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 4096)
 		if r.ParseForm() != nil || subtle.ConstantTimeCompare([]byte(r.PostForm.Get("token")), []byte(s.token)) != 1 {
-			renderLogin(w, http.StatusUnauthorized)
+			renderLogin(w, r, http.StatusUnauthorized)
 			return
 		}
 		expiry := strconv.FormatInt(time.Now().Add(12*time.Hour).Unix(), 10)
@@ -131,11 +131,25 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	renderLogin(w, http.StatusOK)
+	renderLogin(w, r, http.StatusOK)
 }
 
-func renderLogin(w http.ResponseWriter, status int) {
+// The sign-in form uses server-rendered labels so language selection also works
+// before authentication, with the login page's script-free content policy.
+func renderLogin(w http.ResponseWriter, r *http.Request, status int) {
+	const preference = "nekodispatch_locale"
+	locale := "en"
+	if saved, err := r.Cookie(preference); err == nil && saved.Value == "zh-CN" {
+		locale = saved.Value
+	}
+	if requested := r.URL.Query().Get("lang"); requested == "en" || requested == "zh-CN" {
+		locale = requested
+		http.SetCookie(w, &http.Cookie{Name: preference, Value: locale, Path: "/", MaxAge: 365 * 24 * 60 * 60, SameSite: http.SameSiteLaxMode, Secure: r.TLS != nil})
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_ = loginPage.Execute(w, status == http.StatusUnauthorized)
+	_ = loginPage.Execute(w, struct {
+		Chinese bool
+		Invalid bool
+	}{Chinese: locale == "zh-CN", Invalid: status == http.StatusUnauthorized})
 }
