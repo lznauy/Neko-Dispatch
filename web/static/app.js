@@ -1036,7 +1036,7 @@ function paintDetail(liveOnly) {
     // repaint never interrupts focus, text selection or IME composition.
     if (!$('#detail-panels', app) || app.dataset.chat !== chatThreadKey(d.chatId, d.card?.id) || !!$('#chat-form', app) !== !!d.chatEnabled ||
         !!$('#chat-role', app) !== !!(d.roleSelectionEnabled && d.chatEnabled) || !!$('#chat-model', app) !== !!(d.modelSelectionEnabled && d.chatEnabled)) {
-      app.innerHTML = '<div id="detail-summary"></div><div id="detail-chat"></div><div id="detail-panels"></div>';
+      app.innerHTML = '<div class="detail-workspace"><div id="detail-summary"></div><div id="detail-chat"></div></div><div id="detail-panels"></div>';
       app.dataset.chat = chatThreadKey(d.chatId, d.card?.id);
       mountChat($('#detail-chat', app), d.chatId, d.card?.id, d.modelSelectionEnabled && d.chatEnabled, d.chatEnabled, d.roleSelectionEnabled && d.chatEnabled);
       if(d.roleSelectionEnabled && d.chatEnabled) mountRolePicker($('#detail-chat', app),d);
@@ -1180,7 +1180,7 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
     thread = {draft:'', history:new Map(), local:[], pending:false};
     chatThreads.set(threadId, thread);
   }
-  panel.innerHTML = `<section class="panel chat-reader"><div id="detail-conversations"></div><div class="panel-h chat-heading"><div class="chat-heading-main"><h3>${uiText("对话记录")}</h3>
+  panel.innerHTML = `<section class="panel chat-reader"><div class="panel-h chat-heading"><div id="detail-conversations"></div><div class="chat-heading-main"><h3>${uiText("对话记录")}</h3>
         <button type="button" id="chat-latest" aria-controls="chat-log" hidden>${uiText("↓ 回到最新")}</button></div>
       <div class="chat-toolbar">
       ${roleSelection ? `<div class="chat-settings"><label class="model-caption" for="chat-role">${uiText("角色")}</label><div class="chat-model">
@@ -1195,13 +1195,13 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
       <div class="chat-messages" id="chat-log" role="log" aria-label="${uiText("对话记录")}" aria-live="polite" tabindex="0"></div>
     </div></section>
     ${writable ? `<form id="chat-form" class="panel chat-compose" aria-label="${uiText("发送消息")}">
-      <textarea id="chat-input" aria-label="${uiText("消息内容")}" placeholder="${cardId ? uiText("输入消息，或直接粘贴图片…") : uiText("输入要发给 NekoCode 的消息…")}" rows="2"></textarea>
+      <textarea id="chat-input" aria-label="${uiText("消息内容")}" placeholder="${cardId ? uiText("输入消息，或直接粘贴图片…") : uiText("输入要发给 NekoCode 的消息…")}" rows="3"></textarea>
       ${cardId ? '<div class="attach-list" id="attach-list"></div><div id="attach-status" role="status"></div>' : ''}
       <div class="chat-actions">
         ${cardId ? `<button type="button" id="attach-pick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5L13.6 2.4a4 4 0 0 1 5.7 5.7l-10 10a2 2 0 0 1-2.8-2.8l9.2-9.2"/></svg>${uiText("附件")}</button>
           <input id="attach-input" type="file" multiple hidden>` : ''}
         <span class="chat-hint" id="chat-hint"></span>
-        <button id="chat-send" type="submit" title="${uiText("发送（Ctrl 或 ⌘ + Enter）")}" aria-keyshortcuts="Control+Enter Meta+Enter">${uiText("发送")}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+        <button id="chat-send" type="submit" title="${uiText("Enter 发送，Ctrl+Enter 或 ⌘+Enter 换行")}" aria-keyshortcuts="Enter">${uiText("发送")}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
       </div>
     </form>` : ''}`;
   const input = $('#chat-input', panel);
@@ -1220,9 +1220,15 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
   paintChatMessages(button, log, thread, true);
   if (!writable) return;
   input.onkeydown = event => {
-    if (event.key !== 'Enter' || !(event.ctrlKey || event.metaKey) || event.isComposing || event.keyCode === 229) return;
+    if (event.key !== 'Enter' || event.altKey || event.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    if (!event.repeat) input.form.requestSubmit();
+    if (event.shiftKey) return;
+    if (event.ctrlKey || event.metaKey) {
+      input.setRangeText('\n', input.selectionStart, input.selectionEnd, 'end');
+      thread.draft = input.value;
+    } else if (!event.repeat) {
+      input.form.requestSubmit();
+    }
   };
   input.value = thread.draft;
   input.oninput = () => { thread.draft = input.value; };
@@ -1310,7 +1316,11 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
       if (response.status === 401) throw new Error(uiText("登录已过期，请重新登录后查看轮次记录。"));
       if (!response.ok) throw new Error(uiError((await response.json()).error) || uiText("提交失败"));
       const data = await readChatReply(response, edits => {
-        for (const {id, text, replace} of edits) {
+        for (const {id, text, replace, reset} of edits) {
+          if (reset) {
+            thread.preview.clear();
+            continue;
+          }
           thread.preview.set(id, replace ? text : (thread.preview.get(id) || '') + text);
         }
         const app = $('#app');

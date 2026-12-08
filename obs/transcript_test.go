@@ -71,3 +71,47 @@ func TestConversationTranscriptPages(t *testing.T) {
 	page(url.Values{"after": {"s/c"}, "through": {"s/d"}}, "s/d")
 	page(url.Values{"through": {"s/x"}})
 }
+
+func TestRecordedReplyAcrossToolCalls(t *testing.T) {
+	for _, tc := range []struct{ name, event, want string }{
+		{"main call", `{"type":"tool_started","payload":{"tool_name":"read"}}`, ""},
+		{"child call", `{"type":"tool_started","payload":{"tool_name":"read","subagent_id":"child"}}`, "预览"},
+		{"final answer", `{"type":"run_done","payload":{"output":"最终结论"}}`, "最终结论"},
+		{"empty final", `{"type":"run_done","payload":{"output":""}}`, ""},
+		{"legacy final", `{"type":"run_done"}`, "预览"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeRun(t, root, "s", "r", []string{`{"type":"assistant_message","payload":{"content":"预览"}}`, tc.event})
+			_, got := readTurnMessages(root, "s", "r")
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestOutOfOrderRecordedMessages(t *testing.T) {
+	for _, tc := range []struct{ name, terminal, want string }{
+		{"final output", `{"output":"结论"}`, "结论"},
+		{"empty final output", `{"output":""}`, ""},
+		{"legacy result without output", `{}`, "答复"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			writeRun(t, root, "s", "r", []string{
+				`{"type":"run_started","time":"2026-01-01T00:00:00Z"}`,
+				`{"sequence":8,"type":"run_done","payload":` + tc.terminal + `}`,
+				`{"sequence":7,"type":"assistant_message","payload":{"content":"答复"}}`,
+				`{"sequence":2,"type":"input_accepted","payload":{"content":"追加"}}`,
+				`{"sequence":1,"type":"input_accepted","payload":{"content":"原问题"}}`,
+				`{"sequence":3,"type":"tool_started","payload":{"tool_name":"read"}}`,
+			})
+			user, reply := readTurnMessages(root, "s", "r")
+			rec, ok := readRunRecord(root, "s", "r")
+			if !ok || user != "原问题" || rec.UserInput != user || reply != tc.want || rec.AssistantReply != reply {
+				t.Fatalf("history %q/%q, rebuild %q/%q", user, reply, rec.UserInput, rec.AssistantReply)
+			}
+		})
+	}
+}

@@ -75,14 +75,14 @@ func TestFinalRepliesDoNotWaitForObservation(t *testing.T) {
 	}
 	s.Stats().Send("u1")
 	s.Stats().Started("run_1", "m", "thinking")
-	s.beginRunObservation(TurnRecord{RunID: "run_1", ResultText: "first"}, handler)
+	s.observe(&wireFrame{Type: "result", RunID: "run_1", Result: "first"}, nil, handler)
 	if len(replies) != 1 || replies[0] != "first" {
 		t.Fatalf("first reply delayed by observation: %v", replies)
 	}
 	s.Stats().Send("u2")
 	// Host observation requests remain distinct even if the runtime repeats a run ID.
 	s.Stats().Started("run_1", "m", "thinking")
-	s.beginRunObservation(TurnRecord{RunID: "run_1", ResultText: "second"}, handler)
+	s.observe(&wireFrame{Type: "result", RunID: "run_1", Result: "second"}, nil, handler)
 	first := readObservationRequestID(t, requests)
 	second := readObservationRequestID(t, requests)
 	if first == second || s.pendingRunCount() != 2 {

@@ -57,7 +57,6 @@ type pendingRun struct {
 // fallback. obs.TurnFinished fires exactly once, either with the observed data
 // or with the result-frame record after settleWait.
 func (s *Session) beginRunObservation(rec TurnRecord, onFrame Handler) {
-	rec = s.Stats().Capture(rec)
 	// Chat delivery follows the result stream. Observability may settle later
 	// or out of order, but must never delay or reorder user-facing replies.
 	rec = deliverReply(onFrame, rec, s.takeReply(rec.UserUUID))

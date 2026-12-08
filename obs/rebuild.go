@@ -17,11 +17,67 @@ import (
 // rebuild needs. NekoCode owns that format; this decoder stays deliberately
 // narrow so unrelated event additions cannot break the restore.
 type runEvent struct {
-	Type    string          `json:"type"`
-	Session string          `json:"session_id"`
-	RunID   string          `json:"run_id"`
-	Time    time.Time       `json:"time"`
-	Payload json.RawMessage `json:"payload"`
+	Sequence uint64          `json:"sequence"`
+	Type     string          `json:"type"`
+	Session  string          `json:"session_id"`
+	RunID    string          `json:"run_id"`
+	Time     time.Time       `json:"time"`
+	Payload  json.RawMessage `json:"payload"`
+}
+
+// Recording writes can finish out of sequence. Keep only the earliest input
+// and latest answer change, with an explicit terminal output taking priority.
+type recordedMessages struct {
+	user, assistant              string
+	inputSequence, replySequence uint64
+	final                        bool
+}
+
+func (m *recordedMessages) apply(ev runEvent) {
+	if ev.Type == "input_accepted" {
+		var input struct {
+			Content string `json:"content"`
+		}
+		if (m.user == "" || ev.Sequence < m.inputSequence) && json.Unmarshal(ev.Payload, &input) == nil && input.Content != "" {
+			m.user, m.inputSequence = input.Content, ev.Sequence
+		}
+		return
+	}
+	switch ev.Type {
+	case "run_done", "run_failed", "run_aborted":
+		var result struct {
+			Output *string `json:"output"`
+		}
+		if (!m.final || ev.Sequence >= m.replySequence) && json.Unmarshal(ev.Payload, &result) == nil && result.Output != nil {
+			m.assistant, m.replySequence, m.final = *result.Output, ev.Sequence, true
+		}
+		return
+	}
+	if m.final || ev.Sequence < m.replySequence {
+		return
+	}
+	var reply string
+	switch ev.Type {
+	case "assistant_message":
+		var message struct {
+			Content string `json:"content"`
+		}
+		if json.Unmarshal(ev.Payload, &message) != nil {
+			return
+		}
+		reply = message.Content
+	case "tool_started", "tool_blocked":
+		var tool struct {
+			SubagentID string `json:"subagent_id"`
+		}
+		if json.Unmarshal(ev.Payload, &tool) != nil || tool.SubagentID != "" {
+			return
+		}
+	case "assistant_reset":
+	default:
+		return
+	}
+	m.assistant, m.replySequence = reply, ev.Sequence
 }
 
 // metricsPayload mirrors the fields of metrics_updated the dashboard tracks.
@@ -281,6 +337,7 @@ func readRunRecord(baseDir, sessionID, runID string) (session.TurnRecord, bool) 
 	// must carry the session too — otherwise two sessions' run_1417 collide and
 	// one silently replaces the other.
 	rec := session.TurnRecord{ID: sessionID + "/" + runID, RunID: runID, SessionID: sessionID}
+	var messages recordedMessages
 	var started, finished time.Time
 	var lastMetrics *metricsPayload
 	toolCalls := 0
@@ -307,6 +364,7 @@ func readRunRecord(baseDir, sessionID, runID string) (session.TurnRecord, bool) 
 		if !ev.Time.IsZero() {
 			finished = ev.Time
 		}
+		messages.apply(ev)
 		switch ev.Type {
 		case "run_started":
 			var p struct {
@@ -314,23 +372,6 @@ func readRunRecord(baseDir, sessionID, runID string) (session.TurnRecord, bool) 
 			}
 			if json.Unmarshal(ev.Payload, &p) == nil {
 				rec.Model = p.Model
-			}
-		case "input_accepted":
-			// The user's message for this turn, recorded as one complete event.
-			var m struct {
-				Content string `json:"content"`
-			}
-			if json.Unmarshal(ev.Payload, &m) == nil && rec.UserInput == "" {
-				rec.UserInput = m.Content
-			}
-		case "assistant_message":
-			// The settled reply; later messages overwrite earlier ones so a
-			// turn that ends with a follow-up shows its final text.
-			var m struct {
-				Content string `json:"content"`
-			}
-			if json.Unmarshal(ev.Payload, &m) == nil {
-				rec.AssistantReply = m.Content
 			}
 		case "metrics_updated":
 			var m metricsPayload
@@ -410,6 +451,7 @@ func readRunRecord(baseDir, sessionID, runID string) (session.TurnRecord, bool) 
 		return session.TurnRecord{}, false
 	}
 
+	rec.UserInput, rec.AssistantReply = messages.user, messages.assistant
 	rec.StartedAt = started
 	rec.FinishedAt = finished
 	rec.DurationMS = finished.Sub(started).Milliseconds()

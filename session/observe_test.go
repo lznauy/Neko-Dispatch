@@ -356,3 +356,34 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 	t.Fatal("condition not met in time")
 }
+
+func TestFinalAnswerAfterToolFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name, subtype, stop, answer, runError string
+		wantFailed                            bool
+	}{
+		{"answered", "success", "completed", "最终结论", "", false},
+		{"legacy result", "", "", "最终结论", "", false},
+		{"missing answer", "", "", "  ", "", true},
+		{"run error", "", "", "部分输出", "storage failure", true},
+		{"cancelled", "error_cancelled", "", "部分输出", "", true},
+		{"step limit", "", "step_limit", "部分输出", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New(Options{}, nil)
+			s.stats.Send("u")
+			s.stats.Started("run", "model", "thinking")
+			s.stats.ToolStarted("call", "read", "")
+			s.stats.ToolFinished("call", true)
+			f := wireFrame{Type: "result", RunID: "run", IsError: true, Subtype: tc.subtype, StopReason: tc.stop, Result: tc.answer}
+			if tc.runError != "" {
+				f.Errors = []string{tc.runError}
+			}
+			s.observe(&f, nil, nil)
+			snap := s.Snapshot("chat")
+			if snap.Last.IsError != tc.wantFailed || (snap.FailedTurns > 0) != tc.wantFailed || snap.Last.ToolErrors != 1 {
+				t.Fatalf("unexpected turn status: %+v", snap.Last)
+			}
+		})
+	}
+}

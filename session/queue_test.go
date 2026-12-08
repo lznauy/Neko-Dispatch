@@ -111,7 +111,7 @@ func TestObservationSettlementDoesNotEraseNextTurn(t *testing.T) {
 	s.Stats().Started("run_1", "m1", "thinking")
 	s.Stats().ToolStarted("call1", "read", "path=/first")
 	s.Stats().Send("u2")
-	s.beginRunObservation(TurnRecord{UserUUID: "u1", RunID: "run_1"}, nil)
+	s.observe(&wireFrame{Type: "result", UserMessageUUID: "u1", RunID: "run_1"}, nil, nil)
 	s.Stats().Started("run_2", "m2", "thinking")
 	s.Stats().ToolStarted("call2", "shell", "command=second")
 	id := readObservationRequestID(t, json.NewDecoder(pipe))

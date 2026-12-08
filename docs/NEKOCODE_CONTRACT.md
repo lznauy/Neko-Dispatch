@@ -70,7 +70,7 @@
 | `result` | 终态。用 `user_message_uuid` 定位投递，用 `run_id` 定位观测；`result` 为文本，`is_error` 为布尔值，另读 `errors[]` 首项、`stop_reason`、`duration_ms`、`step_count`、可选 `nekocode_usage`。失败且正文为空时提供通用提示。缺关联字段时本地可按当前 FIFO 轮次补值，新的乱序或后台语义不能依赖此补值。 |
 | `system/error` | 对入队拒绝，`rejected_uuid` 指定被拒的输入，`error` 给出原因；当前上游在接收层直接拒绝时不发 result。宿主解除对应队列和去重记录，并通知原调用者。这只清除 session 级去重，企微路由层短期缓存仍可过滤平台重投。`fatal:true` 记录连接错误；带 `--resume` 且尚未绑定时收到 fatal 会报告恢复失败。 |
 | `system/session_bound` | 恢复后先核对 `session_id`。只有 `replaced_session_id` 匹配原绑定且 `reason` 为 `session_not_found` 才接受新 ID。确认前不发送首条用户输入。格式、数据或存储错误由 `error_code` 标识，保留绑定。 |
-| 管理面板回复预览 | 对话进程使用 `--include-partial-messages`。按 `user_message_uuid` 关联发起请求。只消费 `stream_event.event.type=content_block_delta` 中 `delta.type=text_delta` 的 `delta.text`，按顶层 `message_id` 追加。后续 `assistant.message.content[].type=text` 按 `message.id` 替换同块，空文本撤回。忽略 thinking 与 subagent 的增量。最终以 `result` 替换整个预览。 |
+| 管理面板回复预览 | 对话进程使用 `--include-partial-messages`。按 `user_message_uuid` 关联发起请求。只消费 `stream_event.event.type=content_block_delta` 中 `delta.type=text_delta` 的 `delta.text`，按顶层 `message_id` 追加。后续 `assistant.message.content[].type=text` 按 `message.id` 替换同块，空文本撤回。主助手发起工具调用时清空当前预览，同一调用消息内的文字也不进入回复。子代理调用不会清空主助手预览。忽略 thinking 与 subagent 的增量。最终以 `result` 替换整个预览。 |
 | 面板 HTTP | `POST /api/sessions/{chatID}/messages` 默认返回 JSON。使用 `Accept: application/x-ndjson` 时，卡片接口返回按行分隔的 UTF-8 JSON。零或多条 `preview` 含 `edits[]`（`id,text,replace?`），最后一条为 `result` 或 `error`。首帧前的请求错误仍走 HTTP 错误码。浏览器断连后，已接收的轮次继续结算。 |
 | 其他帧 | `system/input_queued`（`accepted_uuid`）、`system/input_accepted`、`system/input_duplicate`、`control_cancel_request` 等没有宿主处理分支。当前提交按 FIFO，以 result 或可关联的拒绝结束等待；若上游改为只发新的终态，调用方可能一直等到请求超时或连接关闭。 |
 

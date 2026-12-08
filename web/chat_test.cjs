@@ -255,3 +255,55 @@ test('polling updates a newly bound workspace while the detail page stays open',
   await d.run('refreshDetail()');
   assert.match(d.app.innerHTML, /#\/workspaces\/project/);
 });
+
+test('chat Enter sends once, ignores Shift+Enter and respects IME confirmation', () => {
+  const d = dashboard();
+  d.run('state.detail = {chatId:"one",chatEnabled:true,turnsList:[]}; paintDetail(true)');
+  const input = d.app.querySelector('#chat-input');
+  let sent = 0;
+  input.form = {requestSubmit() { sent++; }};
+  const pressEnter = (options = {}) => {
+    let prevented = false;
+    input.onkeydown({key:'Enter', ...options, preventDefault() { prevented = true; }});
+    return prevented;
+  };
+  input.setRangeText = (text, start, end, mode) => {
+    assert.deepEqual([text, start, end, mode], ['\n', 1, 2, 'end']);
+    input.value = input.value.slice(0, start) + text + input.value.slice(end);
+  };
+  for (const modifier of ['ctrlKey', 'metaKey']) {
+    input.value = '甲乙丙';
+    input.selectionStart = 1;
+    input.selectionEnd = 2;
+    assert.equal(pressEnter({[modifier]:true}), true);
+    assert.equal(input.value, '甲\n丙');
+  }
+  assert.equal(pressEnter(), true);
+  assert.equal(pressEnter({repeat:true}), true);
+  input.value = "草稿";
+  assert.equal(pressEnter({shiftKey:true}), true);
+  assert.equal(input.value, "草稿");
+  assert.equal(pressEnter({isComposing:true}), false);
+  assert.equal(pressEnter({keyCode:229}), false);
+  assert.equal(sent, 1);
+});
+
+test('a main tool clears the visible preview and subsequent answer streams normally', async () => {
+  const d = dashboard(() => ({}));
+  d.run('state.detail = {chatId:"one",chatEnabled:true,turnsList:[]}; paintDetail(false)');
+  d.context.play = async (_response, preview) => {
+    const value = () => d.app.querySelector('#chat-preview-text').textContent;
+    preview([{id:'intro', text:'先检查配置'}]);
+    assert.equal(value(), '先检查配置');
+    preview([{reset:true}]);
+    assert.equal(d.app.querySelector('#chat-preview').hidden, true);
+    preview([{id:'answer', text:'检查完成'}]);
+    assert.equal(value(), '检查完成');
+    return {reply:'最终结论'};
+  };
+  d.run('readChatReply = play');
+  d.app.querySelector('#chat-input').value = '检查配置';
+  await d.app.querySelector('#chat-form').onsubmit({preventDefault() {}});
+  assert.match(d.app.querySelector('#chat-log').innerHTML, /最终结论/);
+  assert.doesNotMatch(d.app.querySelector('#chat-log').innerHTML, /先检查配置/);
+});

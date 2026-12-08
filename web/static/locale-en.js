@@ -161,7 +161,7 @@ const englishMessages = {
   "附件": "Attachments",
   "发送消息": "Send message",
   "消息内容": "Message",
-  "发送（Ctrl 或 ⌘ + Enter）": "Send (Ctrl or ⌘ + Enter)",
+  "Enter 发送，Ctrl+Enter 或 ⌘+Enter 换行": "Enter to send, Ctrl+Enter or ⌘+Enter for a new line",
   "发送": "Send",
   "对话记录": "Conversation",
   "↓ 回到最新": "↓ Latest",

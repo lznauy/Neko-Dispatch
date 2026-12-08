@@ -268,6 +268,8 @@ type wireFrame struct {
 	Version           string          `json:"nekocode_version"`
 	Event             json.RawMessage `json:"event"`
 	MessageID         string          `json:"message_id"`
+	SubagentID        string          `json:"nekocode_subagent_id"`
+	ParentToolUseID   string          `json:"parent_tool_use_id"`
 	EventType         string          `json:"event_type"`
 	Payload           json.RawMessage `json:"payload"`
 	Result            string          `json:"result"`
@@ -414,17 +416,30 @@ func (s *Session) observe(f *wireFrame, raw []byte, onFrame Handler) {
 			Type  string
 			Delta struct{ Type, Text string }
 		}
-		if json.Unmarshal(f.Event, &event) == nil && event.Type == "content_block_delta" && event.Delta.Type == "text_delta" {
+		if f.SubagentID == "" && f.ParentToolUseID == "" && json.Unmarshal(f.Event, &event) == nil && event.Type == "content_block_delta" && event.Delta.Type == "text_delta" {
 			s.preview(f.UserMessageUUID, TextEdit{ID: f.MessageID, Text: event.Delta.Text})
 		}
 	case "assistant":
+		mainMessage := f.SubagentID == "" && f.ParentToolUseID == ""
+		showText := mainMessage
+		for _, blk := range f.Message.Content {
+			if blk.Type == "tool_use" {
+				if mainMessage {
+					s.preview(f.UserMessageUUID, TextEdit{Reset: true})
+				}
+				showText = false
+				break
+			}
+		}
 		for _, blk := range f.Message.Content {
 			switch blk.Type {
 			case "tool_use":
 				detail := toolArgSummary(blk.Input)
 				s.stats.ToolStarted(blk.ID, blk.Name, detail)
 			case "text":
-				s.preview(f.UserMessageUUID, TextEdit{ID: f.Message.ID, Text: blk.Text, Replace: true})
+				if showText {
+					s.preview(f.UserMessageUUID, TextEdit{ID: f.Message.ID, Text: blk.Text, Replace: true})
+				}
 				if strings.TrimSpace(blk.Text) != "" && onFrame != nil {
 					onFrame(false, blk.Text)
 				}
@@ -450,6 +465,12 @@ func (s *Session) observe(f *wireFrame, raw []byte, onFrame Handler) {
 		}
 		// Settle through the runtime's observe.run projection when available;
 		// the result frame supplies tokens and is the fallback after settleWait.
+		rec = s.stats.Capture(rec)
+		completed := f.StopReason == "" || f.StopReason == "completed" || f.StopReason == "success"
+		if rec.ToolErrors > 0 && completed && (f.Subtype == "" || f.Subtype == "success") &&
+			len(f.Errors) == 0 && strings.TrimSpace(f.Result) != "" {
+			rec.IsError = false
+		}
 		s.beginRunObservation(rec, onFrame)
 	case "control_request":
 		s.answerControl(raw)

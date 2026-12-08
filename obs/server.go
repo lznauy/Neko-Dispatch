@@ -689,6 +689,22 @@ func openTurnRecording(runsRoot, sessionID, runID string) (*os.File, error) {
 	return f, nil
 }
 
+// Pre-filter before decoding: tool outputs and streaming deltas can dominate
+// recording size. The event type and run identity are still checked after decoding.
+var transcriptMarkers = [][]byte{
+	[]byte(`"input_accepted"`), []byte(`"assistant_message"`), []byte(`"tool_started"`), []byte(`"tool_blocked"`),
+	[]byte(`"assistant_reset"`), []byte(`"run_done"`), []byte(`"run_failed"`), []byte(`"run_aborted"`),
+}
+
+func transcriptCandidate(line []byte) bool {
+	for _, marker := range transcriptMarkers {
+		if bytes.Contains(line, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 // readTurnMessages extracts the user message and the settled reply from a
 // turn's event stream. Empty strings mean the recording has no such events —
 // pre-recording turns, or a file that was pruned.
@@ -699,39 +715,19 @@ func readTurnMessages(runsRoot, sessionID, runID string) (string, string) {
 	}
 	defer f.Close()
 
-	var user, assistant string
+	var messages recordedMessages
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
 	for sc.Scan() {
-		line := sc.Bytes()
-		if !bytes.Contains(line, []byte(`"input_accepted"`)) && !bytes.Contains(line, []byte(`"assistant_message"`)) {
+		if !transcriptCandidate(sc.Bytes()) {
 			continue
 		}
-		var ev struct {
-			Type    string          `json:"type"`
-			Session string          `json:"session_id"`
-			Run     string          `json:"run_id"`
-			Payload json.RawMessage `json:"payload"`
-		}
-		if json.Unmarshal(line, &ev) != nil || !matchesRecording(sessionID, runID, ev.Session, ev.Run) {
-			continue
-		}
-		var m struct {
-			Content string `json:"content"`
-		}
-		if json.Unmarshal(ev.Payload, &m) != nil {
-			continue
-		}
-		switch ev.Type {
-		case "input_accepted":
-			if user == "" {
-				user = m.Content
-			}
-		case "assistant_message":
-			assistant = m.Content
+		var ev runEvent
+		if json.Unmarshal(sc.Bytes(), &ev) == nil && matchesRecording(sessionID, runID, ev.Session, ev.RunID) {
+			messages.apply(ev)
 		}
 	}
-	return user, assistant
+	return messages.user, messages.assistant
 }
 
 func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {

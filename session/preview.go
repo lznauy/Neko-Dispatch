@@ -6,6 +6,7 @@ type TextEdit struct {
 	ID      string `json:"id"`
 	Text    string `json:"text"`
 	Replace bool   `json:"replace,omitempty"`
+	Reset   bool   `json:"reset,omitempty"` // A main-agent tool call closes the preceding preview.
 }
 
 type PreviewHandler func([]TextEdit) error
@@ -26,7 +27,7 @@ func (d *replyDestination) stopPreview() {
 }
 
 func (s *Session) preview(uuid string, edit TextEdit) {
-	if uuid == "" || edit.ID == "" {
+	if uuid == "" || (!edit.Reset && edit.ID == "") {
 		return
 	}
 	s.replyMu.Lock()
@@ -35,10 +36,16 @@ func (s *Session) preview(uuid string, edit TextEdit) {
 	if d == nil || !d.streaming {
 		return
 	}
+	if edit.Reset {
+		d.edits = nil
+		d.bytes = 0
+	}
 	// Bound the backlog for a stalled client. The final result is independent.
 	d.bytes += len(edit.Text) + len(edit.ID)
 	if d.bytes > 8<<20 || len(d.edits) >= 8192 {
 		d.stopPreview()
+		// Retract a previously delivered draft before dropping subsequent edits.
+		d.edits = []TextEdit{{Reset: true}}
 		return
 	}
 	d.edits = append(d.edits, edit)

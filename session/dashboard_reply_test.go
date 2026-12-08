@@ -114,3 +114,40 @@ func TestDashboardPreviewFrames(t *testing.T) {
 		t.Fatalf("unexpected edits: %#v", dest.edits)
 	}
 }
+
+func TestDashboardToolPreviewBoundary(t *testing.T) {
+	s := New(Options{}, nil)
+	dest := &replyDestination{streaming: true}
+	s.replies = map[string]*replyDestination{"mine": dest}
+	observe := func(raw string) {
+		var f wireFrame
+		if err := json.Unmarshal([]byte(raw), &f); err != nil {
+			t.Fatal(err)
+		}
+		s.observe(&f, nil, nil)
+	}
+	observe(`{"type":"assistant","user_message_uuid":"mine","message":{"id":"a","content":[{"type":"text","text":"先检查配置"}]}}`)
+	observe(`{"type":"assistant","user_message_uuid":"mine","nekocode_subagent_id":"child","message":{"id":"b","content":[{"type":"tool_use","id":"child-call","name":"read"}]}}`)
+	if len(dest.edits) != 1 || dest.edits[0].Text != "先检查配置" {
+		t.Fatalf("child call changed parent preview: %+v", dest.edits)
+	}
+	observe(`{"type":"assistant","user_message_uuid":"mine","message":{"id":"c","content":[{"type":"text","text":"准备读取"},{"type":"tool_use","id":"call","name":"read"},{"type":"text","text":"工具说明"}]}}`)
+	observe(`{"type":"assistant","user_message_uuid":"mine","message":{"id":"d","content":[{"type":"text","text":"已确认配置"}]}}`)
+	if len(dest.edits) != 2 || !dest.edits[0].Reset || dest.edits[1].Text != "已确认配置" {
+		t.Fatalf("unexpected preview after main tool: %+v", dest.edits)
+	}
+}
+
+func TestPreviewOverloadRetractsDeliveredDraft(t *testing.T) {
+	s := New(Options{}, nil)
+	dest := &replyDestination{streaming: true}
+	s.replies = map[string]*replyDestination{"u": dest}
+	s.preview("u", TextEdit{ID: "m", Text: "正在检查"})
+	dest.edits = nil // The browser received this preview on the previous tick.
+	for i := 0; i < 8200; i++ {
+		s.preview("u", TextEdit{ID: "m", Text: "x"})
+	}
+	if dest.streaming || len(dest.edits) != 1 || !dest.edits[0].Reset {
+		t.Fatalf("overloaded preview left an unretracted draft: streaming=%v edits=%d", dest.streaming, len(dest.edits))
+	}
+}
