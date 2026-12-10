@@ -10,12 +10,12 @@ import (
 	"errors"
 	"io"
 	"mime"
+	"nekodispatch/session"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"syscall"
-	"nekodispatch/session"
 )
 
 type attachmentWriter interface {
@@ -114,9 +114,19 @@ func (s *Server) handleTurnFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, 409, "原附件内容已变更")
 		return
 	}
-	w.Header().Set("Content-Type", "application/octet-stream")
+	contentType, disposition := "application/octet-stream", "attachment"
+	if r.URL.Query().Get("preview") == "1" {
+		switch detected := http.DetectContentType(data); detected {
+		case "image/png", "image/jpeg", "image/gif", "image/webp":
+			contentType, disposition = detected, "inline"
+		default:
+			writeError(w, http.StatusUnsupportedMediaType, "此附件不支持图片预览")
+			return
+		}
+	}
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": f.Name}))
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": f.Name}))
 	http.ServeContent(w, r, f.Name, opened.ModTime(), bytes.NewReader(data))
 }

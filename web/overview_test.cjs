@@ -299,3 +299,20 @@ test('idle windows distinguish absent and zero-token turns and link previous usa
   assert.match(d.run('usagePlot({turns:2},{rows:[]})'), /用量为 0/);
   assert.doesNotMatch(d.run('usagePlot({turns:0},{rows:[]})'), /href=/);
 });
+
+test('handling the last failure clears the reminder while the failure metric keeps its history', async () => {
+  let pending = 1;
+  const d = dashboard(path => path.startsWith('/api/overview') ? {
+    from:'2026-12-10T00:00:00Z', to:'2026-12-11T00:00:00Z', failedTurns:4, pendingFailedTurns:pending, buckets:[]
+  } : {sessions:[]});
+  d.run("visibleMetrics.add('failures')");
+  await d.run('renderOverview()');
+  const issues = d.app.querySelector('#overview-failures');
+  assert.equal(issues.hidden,false);
+  assert.match(issues.innerHTML,/pending-failures\/\d+\/\d+.*1 个失败轮次待处理/);
+  pending = 0;
+  d.advance(16000);
+  await d.run('renderOverview()');
+  assert.equal(issues.hidden,true);
+  assert.match(d.app.querySelector('#overview-history').innerHTML,/failed-turns\/\d+\/\d+.*失败轮次<\/span><strong>4<\/strong>/);
+});

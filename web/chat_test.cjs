@@ -307,3 +307,84 @@ test('a main tool clears the visible preview and subsequent answer streams norma
   assert.match(d.app.querySelector('#chat-log').innerHTML, /最终结论/);
   assert.doesNotMatch(d.app.querySelector('#chat-log').innerHTML, /先检查配置/);
 });
+
+test('retry sends the failed input once and preserves the current draft', async () => {
+  const messages = [];
+  const d = dashboard((path, options) => {
+    messages.push(JSON.parse(options.body).text);
+    return {reply:'错误', isError:true};
+  });
+  d.run('state.detail={chatId:"one",chatEnabled:true,turnsList:[]}; paintDetail(false)');
+  const input = d.app.querySelector('#chat-input');
+  input.value = '第一次';
+  await d.app.querySelector('#chat-form').onsubmit({preventDefault(){}});
+  assert.match(d.app.querySelector('#chat-log').innerHTML, /重试此消息/);
+  input.value = '下一条';
+  input.oninput();
+  await d.run('const thread=chatThreads.get("one"); Promise.all([thread.retry(thread.local[0]),thread.retry(thread.local[0])])');
+  assert.deepEqual(messages,['第一次','第一次']);
+  assert.equal(input.value,'下一条');
+});
+
+test('conversation tabs track unseen completions independently across reloads', () => {
+  const saved = new Map();
+  const open = () => {
+    const d = dashboard();
+    d.context.localStorage = {getItem:key=>saved.get(key), setItem:(key,value)=>saved.set(key,value)};
+    d.run('state.detail={chatId:"one",card:{id:"task",source:"dashboard"},conversations:[{key:"one"},{key:"two"}],conversationCompletions:{one:1,two:2}}');
+    return d;
+  };
+  const nav = d => d.run('conversationNavigation(state.detail)');
+  const d = open();
+  assert.match(nav(d), /conversation-tab unread/);
+  d.context.document.hidden = true;
+  d.run('markConversationSeen("task/two",2)');
+  assert.match(nav(d), /conversation-tab unread/);
+  d.context.document.hidden = false;
+  d.run('markConversationSeen("task/two",2)');
+  const reopened = open();
+  assert.doesNotMatch(nav(reopened), /conversation-tab unread/);
+  reopened.run('state.detail.conversationCompletions.two=3');
+  assert.match(nav(reopened), /conversation-tab unread/);
+});
+
+test('recorded image uploads offer a preview on demand and keep user-authored markers', () => {
+  const d = dashboard();
+  d.context.turn = {id:'s/r', userInput:'解释 [Image #1]\n\n图片 1：image.png\n文件："attachments-123/02-notes.txt"\n\n[Image #1]', attachments:['image.png','notes.txt']};
+  const html = d.run('chatTurnHTML(turn,false)');
+  assert.doesNotMatch(html, /<img|\?preview=1/);
+  assert.match(html, /href="\/api\/turns\/s%2Fr\/attachments\/0" data-image-preview/);
+  assert.doesNotMatch(html, /attachments\/1" data-image-preview/);
+  assert.equal(html.match(/\[Image #1\]/g).length,1);
+  assert.doesNotMatch(html, /图片 1：|attachments\/1\?preview/);
+  assert.match(html,/download="image.png"/);
+});
+
+test('retrying a recorded upload restores the original file and omits recording markers', async () => {
+  const d = dashboard();
+  const requests = [];
+  let missing = true, message;
+  Object.assign(d.context, {File, FormData, fetch:async (path, options) => {
+    requests.push(path);
+    if (path.endsWith('/attachments/0')) return missing
+      ? {ok:false,json:async()=>({error:'原附件已移走'})}
+      : {ok:true,blob:async()=>new Blob(['original bytes'])};
+    message = options.body;
+    return {ok:true,json:async()=>({reply:'收到'})};
+  }});
+  let notice;
+  d.context.window.alert = text => { notice = text; };
+  d.run('state.detail={chatId:"one",card:{id:"task",source:"dashboard"},chatEnabled:true}; paintDetail(false)');
+  d.context.failed = {id:'s/r',isError:true,userInput:'看看这是什么？\n\n图片 1：image.png\n\n[Image #1]',attachments:['image.png']};
+  d.run('const thread=chatThreads.get("task/one"); thread.history.set(failed.id,failed); repaintChat("task/one")');
+  assert.match(d.app.querySelector('#chat-log').innerHTML,/重试此消息/);
+  await d.run('thread.retry(failed)');
+  assert.match(notice,/重试未发送/);
+  assert.equal(requests.length,1);
+  missing = false;
+  await d.run('Promise.all([thread.retry(failed),thread.retry(failed)])');
+  assert.deepEqual(requests,['/api/turns/s%2Fr/attachments/0','/api/turns/s%2Fr/attachments/0','/api/sessions/one/messages']);
+  assert.equal(message.get('text'),'看看这是什么？');
+  assert.equal(message.get('files').name,'image.png');
+  assert.equal(await message.get('files').text(),'original bytes');
+});

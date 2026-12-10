@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"nekodispatch/cards"
 	"nekodispatch/session"
 )
 
@@ -68,7 +69,11 @@ func TestConversationTranscriptPages(t *testing.T) {
 	if next != "" || rows[0].StartedAt != 20 || rows[0].FinishedAt != 100 || rows[0].UserInput != "问题" || rows[0].AssistantReply != "回复" || !slices.Equal(rows[0].Attachments, []string{"附录.txt"}) {
 		t.Fatalf("bad final page: %+v", rows)
 	}
-	page(url.Values{"after": {"s/c"}, "through": {"s/d"}}, "s/d")
+	_, latest := page(url.Values{"after": {"s/c"}, "through": {"s/d"}}, "s/d")
+	completions, err := store.conversationCompletions(t.Context(), []cards.Conversation{{Key: "one"}, {Key: "empty"}})
+	if err != nil || len(completions) != 2 || completions["one"] != latest[0].Sequence || completions["empty"] != 0 {
+		t.Fatalf("unexpected conversation completions: %v, %v", completions, err)
+	}
 	page(url.Values{"through": {"s/x"}})
 }
 

@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS turns (
 	step_count   INTEGER NOT NULL,
 	stop_reason  TEXT NOT NULL DEFAULT '',
 	is_error     INTEGER NOT NULL DEFAULT 0,
+	failure_handled INTEGER NOT NULL DEFAULT 0,
 	error        TEXT NOT NULL DEFAULT '',
 	tool_calls   INTEGER NOT NULL DEFAULT 0,
 	tool_errors  INTEGER NOT NULL DEFAULT 0,
@@ -62,6 +63,7 @@ CREATE TABLE IF NOT EXISTS turns (
 	activities   TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS turns_by_chat ON turns(chat_id, finished_at DESC);
+CREATE INDEX IF NOT EXISTS turns_by_chat_sequence ON turns(chat_id, id);
 CREATE INDEX IF NOT EXISTS turns_by_time ON turns(finished_at DESC);
 CREATE TABLE IF NOT EXISTS events (
 	id      INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -138,6 +140,15 @@ func OpenStore(ctx context.Context, dir string, live *Live) (*Store, error) {
 	if _, err := db.ExecContext(ctx, schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("obs schema: %w", err)
+	}
+	var hasHandled bool
+	err = db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('turns') WHERE name='failure_handled')`).Scan(&hasHandled)
+	if err == nil && !hasHandled {
+		_, err = db.ExecContext(ctx, "ALTER TABLE turns ADD COLUMN failure_handled INTEGER NOT NULL DEFAULT 0")
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("migrate turn handling: %w", err)
 	}
 	if _, err := db.ExecContext(ctx, trimEvents, maxEvents); err != nil {
 		_ = db.Close()
@@ -314,13 +325,13 @@ func (s *Store) insertTurnContext(ctx context.Context, chatID string, rec sessio
 	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO turns(
 		turn_id, chat_id, session_id, run_id, started_at, finished_at, duration_ms, step_count,
 		stop_reason, is_error, error, tool_calls, tool_errors,
-		in_tokens, cached, new_tokens, out_tokens, reasoning, ctx_tokens, model, activities)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		in_tokens, cached, new_tokens, out_tokens, reasoning, ctx_tokens, model, activities, failure_handled)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		turnID, chatID, rec.SessionID, rec.RunID, rec.StartedAt.UnixMilli(), rec.FinishedAt.UnixMilli(),
 		rec.DurationMS, rec.StepCount, rec.StopReason, boolInt(rec.IsError), rec.Error,
 		rec.ToolCalls, rec.ToolErrors, usage.TurnInput, usage.TurnCached,
 		usage.TurnNew, usage.TurnOutput, usage.TurnReasoning,
-		usage.ContextTokens, rec.Model, string(acts)); err != nil {
+		usage.ContextTokens, rec.Model, string(acts), prev.FailureHandled && rec.IsError); err != nil {
 		return err
 	}
 
@@ -392,16 +403,18 @@ func (s *Store) Prune(keepDays int) {
 	s.recountSessions()
 }
 
+const recountSessionSQL = `UPDATE sessions SET
+		turns      = (SELECT COUNT(*)               FROM turns t WHERE t.chat_id = sessions.chat_id),
+		failed     = (SELECT COUNT(*)               FROM turns t WHERE t.chat_id = sessions.chat_id AND t.is_error <> 0),
+		tokens_in  = (SELECT COALESCE(SUM(in_tokens), 0)  FROM turns t WHERE t.chat_id = sessions.chat_id),
+		tokens_out = (SELECT COALESCE(SUM(out_tokens), 0) FROM turns t WHERE t.chat_id = sessions.chat_id)`
+
 // recountSessions rebuilds the aggregate columns from the turns table. The
 // counter columns exist to make the dashboard cheap; this is the one place they
 // are derived rather than incremented. A failure is surfaced through LastError
 // so an inconsistent counter set is visible rather than silent.
 func (s *Store) recountSessions() {
-	if _, err := s.db.Exec(`UPDATE sessions SET
-		turns      = (SELECT COUNT(*)               FROM turns t WHERE t.chat_id = sessions.chat_id),
-		failed     = (SELECT COUNT(*)               FROM turns t WHERE t.chat_id = sessions.chat_id AND t.is_error <> 0),
-		tokens_in  = (SELECT COALESCE(SUM(in_tokens), 0)  FROM turns t WHERE t.chat_id = sessions.chat_id),
-		tokens_out = (SELECT COALESCE(SUM(out_tokens), 0) FROM turns t WHERE t.chat_id = sessions.chat_id)`); err != nil {
+	if _, err := s.db.Exec(recountSessionSQL); err != nil {
 		s.mu.Lock()
 		s.err = "recount sessions: " + err.Error()
 		s.mu.Unlock()

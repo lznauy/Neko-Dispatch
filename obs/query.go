@@ -15,21 +15,22 @@ import (
 
 // TurnView is one persisted turn as returned by the API.
 type TurnView struct {
-	ID         string        `json:"id"`
-	ChatID     string        `json:"chatId"`
-	SessionID  string        `json:"sessionId,omitempty"`
-	RunID      string        `json:"runId,omitempty"`
-	Model      string        `json:"model,omitempty"`
-	StartedAt  time.Time     `json:"startedAt"`
-	FinishedAt time.Time     `json:"finishedAt"`
-	DurationMS int64         `json:"durationMs"`
-	StepCount  int           `json:"stepCount"`
-	StopReason string        `json:"stopReason"`
-	IsError    bool          `json:"isError"`
-	Error      string        `json:"error,omitempty"`
-	ToolCalls  int           `json:"toolCalls"`
-	ToolErrors int           `json:"toolErrors"`
-	Usage      session.Usage `json:"usage"`
+	FailureHandled bool          `json:"failureHandled,omitempty"`
+	ID             string        `json:"id"`
+	ChatID         string        `json:"chatId"`
+	SessionID      string        `json:"sessionId,omitempty"`
+	RunID          string        `json:"runId,omitempty"`
+	Model          string        `json:"model,omitempty"`
+	StartedAt      time.Time     `json:"startedAt"`
+	FinishedAt     time.Time     `json:"finishedAt"`
+	DurationMS     int64         `json:"durationMs"`
+	StepCount      int           `json:"stepCount"`
+	StopReason     string        `json:"stopReason"`
+	IsError        bool          `json:"isError"`
+	Error          string        `json:"error,omitempty"`
+	ToolCalls      int           `json:"toolCalls"`
+	ToolErrors     int           `json:"toolErrors"`
+	Usage          session.Usage `json:"usage"`
 	// Always present, so a client can render "no activity" without
 	// distinguishing a missing field from an empty list.
 	Activities []session.Activity `json:"activities"`
@@ -37,29 +38,30 @@ type TurnView struct {
 
 // Overview is the dashboard landing payload.
 type Overview struct {
-	From             time.Time             `json:"from"`
-	To               time.Time             `json:"to"`
-	GeneratedAt      time.Time             `json:"generatedAt"`
-	ActiveTurns      int                   `json:"activeTurns"`
-	LiveSessions     int                   `json:"liveSessions"`
-	Turns            int                   `json:"turns"`
-	FailedTurns      int                   `json:"failedTurns"`
-	Tokens           TokenBucket           `json:"tokens"`
-	CacheHitRate     float64               `json:"cacheHitRate"`
-	P50MS            int64                 `json:"p50Ms"`
-	P95MS            int64                 `json:"p95Ms"`
-	AvgMS            int64                 `json:"avgMs"`
-	ModelCounts      map[string]int        `json:"modelCounts"`
-	Buckets          []Bucket              `json:"buckets"`
-	PreviousUsage    *UsageRecord          `json:"previousUsage,omitempty"`
-	StopReasons      map[string]int        `json:"stopReasons"`
-	Tasks            []TaskUsage           `json:"tasks"`
-	Slowest          *OverviewTurn         `json:"slowest,omitempty"`
-	ToolCalls        int                   `json:"toolCalls"`
-	ToolErrors       int                   `json:"toolErrors"`
-	PendingTasks     []cards.PendingTask   `json:"pendingTasks,omitempty"`
-	FailedDeliveries []cards.DeliveryIssue `json:"failedDeliveries,omitempty"`
-	byRoute          map[string]TaskUsage
+	PendingFailedTurns int                   `json:"pendingFailedTurns"`
+	From               time.Time             `json:"from"`
+	To                 time.Time             `json:"to"`
+	GeneratedAt        time.Time             `json:"generatedAt"`
+	ActiveTurns        int                   `json:"activeTurns"`
+	LiveSessions       int                   `json:"liveSessions"`
+	Turns              int                   `json:"turns"`
+	FailedTurns        int                   `json:"failedTurns"`
+	Tokens             TokenBucket           `json:"tokens"`
+	CacheHitRate       float64               `json:"cacheHitRate"`
+	P50MS              int64                 `json:"p50Ms"`
+	P95MS              int64                 `json:"p95Ms"`
+	AvgMS              int64                 `json:"avgMs"`
+	ModelCounts        map[string]int        `json:"modelCounts"`
+	Buckets            []Bucket              `json:"buckets"`
+	PreviousUsage      *UsageRecord          `json:"previousUsage,omitempty"`
+	StopReasons        map[string]int        `json:"stopReasons"`
+	Tasks              []TaskUsage           `json:"tasks"`
+	Slowest            *OverviewTurn         `json:"slowest,omitempty"`
+	ToolCalls          int                   `json:"toolCalls"`
+	ToolErrors         int                   `json:"toolErrors"`
+	PendingTasks       []cards.PendingTask   `json:"pendingTasks,omitempty"`
+	FailedDeliveries   []cards.DeliveryIssue `json:"failedDeliveries,omitempty"`
+	byRoute            map[string]TaskUsage
 }
 
 // TaskUsage combines all conversation routes belonging to the same task.
@@ -146,12 +148,13 @@ type SessionRow struct {
 
 // TurnQuery filters persisted turns.
 type TurnQuery struct {
-	FailedOnly bool
-	ChatID     string
-	From       time.Time
-	To         time.Time
-	Limit      int
-	Offset     int
+	PendingFailures bool
+	FailedOnly      bool
+	ChatID          string
+	From            time.Time
+	To              time.Time
+	Limit           int
+	Offset          int
 }
 
 // Turns returns turns matching the query, newest first.
@@ -166,10 +169,7 @@ func (s *Store) Turns(ctx context.Context, q TurnQuery) ([]TurnView, int, error)
 		limit = 100
 	}
 	args = append(args, limit, max(q.Offset, 0))
-	rows, err := s.db.QueryContext(ctx, `SELECT turn_id, chat_id, session_id, run_id, model, started_at, finished_at,
-		duration_ms, step_count, stop_reason, is_error, error, tool_calls, tool_errors,
-		in_tokens, cached, new_tokens, out_tokens, reasoning, ctx_tokens, activities
-		FROM turns`+where+` ORDER BY finished_at DESC, id DESC LIMIT ? OFFSET ?`, args...)
+	rows, err := s.db.QueryContext(ctx, selectTurn+where+` ORDER BY finished_at DESC, id DESC LIMIT ? OFFSET ?`, args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -196,7 +196,7 @@ func scanTurn(row interface{ Scan(...any) error }) (TurnView, error) {
 		&v.DurationMS, &v.StepCount, &v.StopReason, &isError, &v.Error,
 		&v.ToolCalls, &v.ToolErrors, &v.Usage.TurnInput, &v.Usage.TurnCached,
 		&v.Usage.TurnNew, &v.Usage.TurnOutput, &v.Usage.TurnReasoning,
-		&v.Usage.ContextTokens, &acts); err != nil {
+		&v.Usage.ContextTokens, &acts, &v.FailureHandled); err != nil {
 		return TurnView{}, err
 	}
 	v.StartedAt = time.UnixMilli(started)
@@ -210,7 +210,7 @@ func scanTurn(row interface{ Scan(...any) error }) (TurnView, error) {
 
 const selectTurn = `SELECT turn_id, chat_id, session_id, run_id, model, started_at, finished_at,
  duration_ms, step_count, stop_reason, is_error, error, tool_calls, tool_errors,
- in_tokens, cached, new_tokens, out_tokens, reasoning, ctx_tokens, activities FROM turns`
+ in_tokens, cached, new_tokens, out_tokens, reasoning, ctx_tokens, activities, failure_handled FROM turns`
 
 // Turn fetches one turn by its id. It reports false when no such turn exists.
 func (s *Store) Turn(ctx context.Context, id string) (TurnView, bool, error) {
@@ -240,7 +240,10 @@ func (q TurnQuery) where() (string, []any) {
 		conditions = append(conditions, "finished_at <= ?")
 		args = append(args, q.To.UnixMilli())
 	}
-	if q.FailedOnly {
+	if q.PendingFailures {
+		conditions = append(conditions, "failure_handled = 0")
+	}
+	if q.FailedOnly || q.PendingFailures {
 		conditions = append(conditions, "is_error != 0")
 	}
 	if len(conditions) == 0 {
@@ -274,7 +277,7 @@ func (s *Store) Overview(ctx context.Context, from, to time.Time, buckets int) (
 	}
 
 	rows, err := s.db.QueryContext(ctx, `SELECT turn_id, chat_id, model, finished_at, duration_ms, stop_reason,
-		is_error, in_tokens, cached, new_tokens, out_tokens, reasoning, tool_calls, tool_errors
+		is_error, failure_handled, in_tokens, cached, new_tokens, out_tokens, reasoning, tool_calls, tool_errors
 		FROM turns WHERE finished_at >= ? AND finished_at < ? ORDER BY finished_at, id`,
 		from.UnixMilli(), to.UnixMilli())
 	if err != nil {
@@ -288,8 +291,9 @@ func (s *Store) Overview(ctx context.Context, from, to time.Time, buckets int) (
 		var turnID, chatID, model, stop string
 		var finished, dur int64
 		var isError int
+		var handled bool
 		var input, cached, fresh, output, reasoning, toolCalls, toolErrors int
-		if err := rows.Scan(&turnID, &chatID, &model, &finished, &dur, &stop, &isError,
+		if err := rows.Scan(&turnID, &chatID, &model, &finished, &dur, &stop, &isError, &handled,
 			&input, &cached, &fresh, &output, &reasoning, &toolCalls, &toolErrors); err != nil {
 			return out, err
 		}
@@ -305,6 +309,9 @@ func (s *Store) Overview(ctx context.Context, from, to time.Time, buckets int) (
 		}
 		if isError != 0 {
 			out.FailedTurns++
+			if !handled {
+				out.PendingFailedTurns++
+			}
 		}
 		out.Tokens.Input += input
 		out.Tokens.Cached += cached
@@ -443,8 +450,38 @@ func (s *Store) SessionDetail(ctx context.Context, chatID string, turnLimit int)
 	return detail, nil
 }
 
+// conversationCompletions uses the insertion sequence so a late-arriving
+// recording can still notify a reader who has seen a newer timestamp.
+func (s *Store) conversationCompletions(ctx context.Context, conversations []cards.Conversation) (map[string]int64, error) {
+	keys := make([]string, len(conversations))
+	for i, conversation := range conversations {
+		keys[i] = conversation.Key
+	}
+	payload, err := json.Marshal(keys)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT value, COALESCE((SELECT MAX(id) FROM turns WHERE chat_id=value), 0) FROM json_each(?)`, string(payload))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	completions := make(map[string]int64)
+	for rows.Next() {
+		var key string
+		var sequence int64
+		if err := rows.Scan(&key, &sequence); err != nil {
+			return nil, err
+		}
+		completions[key] = sequence
+	}
+	return completions, rows.Err()
+}
+
 // SessionDetail is the per-chat dashboard payload.
 type SessionDetail struct {
+	ConversationCompletions map[string]int64 `json:"conversationCompletions,omitempty"`
+
 	WorkspacePath         string                    `json:"workspacePath,omitempty"`
 	ModelPreference       string                    `json:"modelPreference,omitempty"`
 	RoleModel             string                    `json:"roleModel,omitempty"`

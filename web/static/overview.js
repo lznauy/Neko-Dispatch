@@ -87,8 +87,9 @@ function drawOverviewMetrics(app, ov) {
     paintHTML(panel, `<table><caption>${uiText("任务用量明细")}</caption><thead><tr><th>${uiText("任务")}</th><th>${uiText("轮次")}</th><th>Token</th><th>${uiText("占比")}</th></tr></thead><tbody>${rows}</tbody></table>`);
   }
   const issues = $('#overview-failures',app);
-  issues.hidden = !ov.failedTurns || visibleMetrics.has('failures');
-  if (!issues.hidden) paintHTML(issues,`<a href="${failedTurnsLink(ov)}">${uiText("所选时段有")} ${ov.failedTurns} ${uiText("个失败轮次 · 查看记录 →")}</a>`);
+  const pending = ov.pendingFailedTurns ?? ov.failedTurns;
+  issues.hidden = !pending;
+  if (!issues.hidden) paintHTML(issues,`<a href="#/pending-failures/${Date.parse(ov.from)}/${Date.parse(ov.to)}">${uiText("所选时段有 {n} 个失败轮次待处理 · 查看记录 →",{n:pending})}</a>`);
 }
 
 function drawDeliveryIssues(app, issues, pending) {

@@ -1,6 +1,6 @@
 # NekoDispatch
 
-**English** · [简体中文](README.zh-CN.md) · [v0.3.4 release notes](docs/releases/v0.3.4.md)
+**English** · [简体中文](README.zh-CN.md) · [v0.3.5 release notes](docs/releases/v0.3.5.md)
 
 NekoDispatch is a self-hosted task dashboard for NekoCode. Pick a repository in your browser and ask an agent to read code, edit files, or write a report. NekoCode runs on your host. Dispatch routes each request to its workspace and keeps the conversation, execution result, and delivery status together.
 
@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/lznauy/wecom-bot/main/install.sh | 
 nekodispatch -obs-addr 127.0.0.1:8766 -obs-chat
 ```
 
-To pin a release, replace `| sh` with `| sh -s -- v0.3.4`, substituting the tag you want. The `-obs-chat` flag enables writes for this local dashboard.
+To pin a release, replace `| sh` with `| sh -s -- v0.3.5`, substituting the tag you want. The `-obs-chat` flag enables writes for this local dashboard.
 
 ### Build from source
 

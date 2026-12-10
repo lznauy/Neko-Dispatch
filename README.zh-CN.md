@@ -1,6 +1,6 @@
 # NekoDispatch
 
-[English](README.md) · **简体中文** · [v0.3.4 版本说明](docs/releases/v0.3.4.md)
+[English](README.md) · **简体中文** · [v0.3.5 版本说明](docs/releases/v0.3.5.md)
 
 NekoDispatch 是 NekoCode 的自托管任务后台。在浏览器里选一个仓库，就能让 Agent 读代码、修改文件或写报告。NekoCode 在部署机器上执行，NekoDispatch 把请求送到对应的工作区，并保存对话、执行结果和投递状态。
 
@@ -29,7 +29,7 @@ nekocode-headless model list --json
 curl -fsSL https://raw.githubusercontent.com/lznauy/wecom-bot/main/install.sh | sh
 ```
 
-需要固定版本时，在命令末尾将 `| sh` 换成 `| sh -s -- v0.3.4`。安装后，运行以下命令启动可写的本地后台。
+需要固定版本时，在命令末尾将 `| sh` 换成 `| sh -s -- v0.3.5`。安装后，运行以下命令启动可写的本地后台。
 
 ```sh
 nekodispatch -obs-addr 127.0.0.1:8766 -obs-chat

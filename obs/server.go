@@ -191,6 +191,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /healthz", s.handleHealth)
 	mux.HandleFunc("GET /metrics", s.handlePrometheus)
 	mux.HandleFunc("GET /api/overview", s.handleOverview)
+	mux.HandleFunc("GET /api/sessions/{chatID}/history-cleanup", s.handleHistoryCleanup)
+	mux.HandleFunc("POST /api/sessions/{chatID}/history-cleanup", s.handleHistoryCleanup)
 	mux.HandleFunc("PATCH /api/sessions/{chatID}/conversation", s.handleConversationChange)
 	mux.HandleFunc("DELETE /api/sessions/{chatID}/conversation", s.handleConversationChange)
 	mux.HandleFunc("POST /api/sessions/{chatID}/conversations", s.handleCreateConversation)
@@ -213,6 +215,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sessions/{chatID}/activities", s.handleActivities)
 	mux.HandleFunc("GET /api/turns", s.handleTurns)
 	mux.HandleFunc("GET /api/turns/{turnID}/attachments/{index}", s.handleTurnFile)
+	mux.HandleFunc("PUT /api/turns/{turnID}/handling", s.handleTurnHandling)
 	mux.HandleFunc("GET /api/turns/{turnID}", s.handleTurn)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
 	mux.HandleFunc("GET /api/stream", s.handleStream)
@@ -536,6 +539,9 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 			}
 			if c.Source == cards.Dashboard || c.Source == cards.External {
 				detail.Conversations, err = s.cards.Conversations(r.Context(), c)
+				if err == nil && s.store != nil && len(detail.Conversations) > 1 {
+					detail.ConversationCompletions, err = s.store.conversationCompletions(r.Context(), detail.Conversations)
+				}
 				if err != nil {
 					writeError(w, 503, "无法读取对话")
 					return
@@ -618,6 +624,7 @@ func (s *Server) handleTurns(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Query().Has("to") {
 		q.To = to.Add(-time.Millisecond)
 	}
+	q.PendingFailures = r.URL.Query().Get("pendingFailures") == "1"
 	q.FailedOnly = r.URL.Query().Get("failed") == "1"
 	turns := []TurnView{}
 	total := 0
@@ -629,7 +636,38 @@ func (s *Server) handleTurns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"turns": turns, "total": total})
+	writeJSON(w, http.StatusOK, map[string]any{"turns": turns, "total": total, "canHandleFailures": s.cardWrites()})
+}
+
+func (s *Server) handleTurnHandling(w http.ResponseWriter, r *http.Request) {
+	if !writeAllowed(w, r, s.cardWrites()) {
+		return
+	}
+	var input struct {
+		Handled *bool `json:"handled"`
+	}
+	if !readInput(w, r, &input, 1024) {
+		return
+	}
+	if input.Handled == nil {
+		writeError(w, 400, "缺少处理状态")
+		return
+	}
+	result, err := s.store.db.ExecContext(r.Context(), "UPDATE turns SET failure_handled=? WHERE turn_id=? AND is_error<>0", *input.Handled, r.PathValue("turnID"))
+	if err != nil {
+		writeError(w, 503, "无法更新处理状态")
+		return
+	}
+	count, err := result.RowsAffected()
+	if err != nil {
+		writeError(w, 503, "无法更新处理状态")
+		return
+	}
+	if count == 0 {
+		writeError(w, 404, "找不到该失败轮次")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 // handleTurn returns one turn with its conversation content. The message text
@@ -658,7 +696,7 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	user, assistant := readTurnMessages(s.runsRoot, turn.SessionID, turn.RunID)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"turn": turn, "attachments": attachmentNames(files), "userInput": user, "assistantReply": assistant,
+		"turn": turn, "canHandleFailures": s.cardWrites(), "attachments": attachmentNames(files), "userInput": user, "assistantReply": assistant,
 	})
 }
 

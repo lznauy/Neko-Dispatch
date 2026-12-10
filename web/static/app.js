@@ -184,7 +184,7 @@ function route() {
     // A turn page belongs to the turns tab; a session page to the sessions tab.
     const selected = a.dataset.tab === tab
       || (['session','execution','executions'].includes(tab) && a.dataset.tab === 'sessions')
-      || ((tab === 'turn' || tab === 'failed-turns') && a.dataset.tab === 'turns');
+      || (['turn','failed-turns','pending-failures'].includes(tab) && a.dataset.tab === 'turns');
     a.classList.toggle('active', selected);
     if (!selected) {
       a.removeAttribute('aria-current');
@@ -223,7 +223,7 @@ function route() {
   if (tab === 'definitions') return renderDefinitions(id);
   if (tab === 'sources') return renderSources();
   if (tab === 'workspaces') return renderWorkspaces(id);
-  if (tab === 'failed-turns') return renderTurnHistory({from:id,to:hash.split('/')[3]}, Number(hash.split('/')[4]) || 1);
+  if (tab === 'failed-turns' || tab === 'pending-failures') return renderTurnHistory({pending:tab === 'pending-failures',from:id,to:hash.split('/')[3]}, Number(hash.split('/')[4]) || 1);
   if (tab === 'turns' && id) return renderTurnHistory({chatId:decodeURIComponent(id)}, Number(hash.split('/')[3]) || 1);
   if (tab === 'turns') return renderTurns();
   if (tab === 'events') return renderEvents();
@@ -296,6 +296,7 @@ function detailChanged(next) {
   if (next.modelPreference !== prev.modelPreference || next.modelSelectionEnabled !== prev.modelSelectionEnabled || next.roleModel !== prev.roleModel) return true;
   if (next.cardWriteHint !== prev.cardWriteHint || next.cardManagement !== prev.cardManagement) return true;
   if (next.externalEnabled !== prev.externalEnabled || JSON.stringify(next.executions) !== JSON.stringify(prev.executions)) return true;
+  if (JSON.stringify(next.conversationCompletions) !== JSON.stringify(prev.conversationCompletions)) return true;
   if (JSON.stringify(next.conversations) !== JSON.stringify(prev.conversations) || next.card?.id !== prev.card?.id || next.card?.deleting !== prev.card?.deleting || next.sessionId !== prev.sessionId || next.snapshotState !== prev.snapshotState ||
       next.live?.sessionId !== prev.live?.sessionId || next.live?.state !== prev.live?.state ||
       next.live?.snapshotState !== prev.live?.snapshotState) return true;
@@ -469,7 +470,7 @@ function bindChatRoleField(dialog, taskKey) {
   };
 }
 
-function showCardDialog({title, label, initial, tags, automaticTags = [], selectWorkspace = false, initialWorkspace = '', selectRole = false, taskKey = '', description, confirm, pending, submit}, trigger) {
+function showCardDialog({title, label, initial, tags, automaticTags = [], selectWorkspace = false, initialWorkspace = '', selectRole = false, taskKey = '', description, items, confirm, pending, submit}, trigger) {
   const dialog = document.createElement('dialog');
   dialog.className = 'card-dialog';
   dialog.setAttribute('aria-labelledby', 'card-dialog-title');
@@ -485,6 +486,7 @@ function showCardDialog({title, label, initial, tags, automaticTags = [], select
       <div class="tag-entry"><input id="card-tag-input" autocomplete="off" placeholder="${uiText("输入标签，按回车添加")}"><button type="button" class="add-tag">${uiText("添加")}</button></div>
       <span class="visually-hidden tag-feedback" role="status"></span></div>` : ''}
     ${description ? `<p id="card-dialog-description">${esc(description)}</p>` : ''}
+    ${items ? `<ul class="cleanup-turns">${items.map(item => '<li>' + esc(item) + '</li>').join('')}</ul>` : ''}
     <p class="action-error" role="alert"></p>
     <div class="dialog-actions"><button type="button" class="card-action">${uiText("取消")}</button>
       <button type="submit" class="card-action ${label ? 'primary' : 'destructive'}">${esc(confirm)}</button></div>
@@ -916,9 +918,65 @@ function redirectDeletedConversation(detail) {
   return true;
 }
 
+async function previewHistoryCleanup(detail, trigger) {
+  const chat = detail.chatId;
+  const cardId = detail.card.id;
+  const path = '/api/sessions/' + encodeURIComponent(chat) + '/history-cleanup';
+  const here = () => state.detail?.chatId === chat && state.detail.card?.id === cardId;
+  trigger.disabled = true;
+  try {
+    const {turns,revision} = await api(path + '?cardId=' + encodeURIComponent(cardId));
+    if (!here()) return;
+    if (!turns.length) {
+      window.alert(uiText("当前对话没有可清理的失效轮次。"));
+      return;
+    }
+    const conv = detail.conversations?.find(c => c.key === chat);
+    showCardDialog({
+      title:uiText("清理失效轮次"),
+      description:uiText("将从「{name}」删除以下 {n} 条录制目录缺失的轮次索引。此操作无法撤销。", {name:conv ? conversationTitle(conv) : detail.card.title,n:turns.length}),
+      items:turns.map(turn => new Date(turn.finishedAt).toLocaleString(uiLocale) + ' · ' + turn.id),
+      confirm:uiText("确认清理"), pending:uiText("清理中…"),
+      submit:async () => {
+        await mutateCard(path,'POST',{cardId,revision});
+        const thread = chatThreads.get(chatThreadKey(chat,cardId));
+        if (thread) {
+          const deleted = new Set(turns.map(turn => turn.id));
+          thread.local = thread.local.filter(turn => !deleted.has(turn.id));
+          thread.history = new Map();
+          thread.synced = null;
+        }
+      }
+    },trigger);
+  } catch (err) {
+    if (here()) window.alert(err.message);
+  } finally { trigger.disabled = false; }
+}
+
 function conversationTitle(conversation) {
   return conversation.defaultTitle ? uiText("初始对话") : conversation.title;
 }
+
+const seenConversations = new Map();
+
+function seenSequence(threadId) {
+  const cached = seenConversations.get(threadId) || 0;
+  try { return Math.max(cached, Number(localStorage.getItem('neko.seen.' + threadId)) || 0); }
+  catch { return cached; }
+}
+
+function markConversationSeen(threadId, sequence) {
+  if (document.hidden || !sequence || sequence <= seenSequence(threadId)) return;
+  seenConversations.set(threadId, sequence);
+  try { localStorage.setItem('neko.seen.' + threadId, String(sequence)); } catch {}
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) $('#chat-log')?.onscroll?.();
+});
+window.addEventListener('storage', event => {
+  if (event.key?.startsWith('neko.seen.') && state.detail) paintDetail(true);
+});
 
 function conversationNavigation(detail, live) {
   const manual = detail.card?.source === 'dashboard';
@@ -942,8 +1000,9 @@ function conversationNavigation(detail, live) {
       <button id="delete-conversation" type="button" title="${disabledReason || deleteLabel}" aria-label="${esc(deleteLabel + '：' + title)}" ${disabledReason ? `disabled aria-description="${esc(disabledReason)}"` : ''}>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></button>
       </span>` : '';
-    return `<span class="conversation-tab"><a href="#/session/${encodeURIComponent(c.key)}" title="${esc(title)}"
-      ${active ? 'aria-current="page"' : ''}>${esc(title)}</a>${controls}</span>`;
+    const unread = !active && (detail.conversationCompletions?.[c.key] || 0) > seenSequence(chatThreadKey(c.key, detail.card.id));
+    return `<span class="conversation-tab${unread ? ' unread' : ''}"><a href="#/session/${encodeURIComponent(c.key)}" title="${esc(title)}"
+      ${active ? 'aria-current="page"' : ''}><span class="conversation-title">${esc(title)}</span>${unread ? `<span class="conversation-unread">${uiText("未读")}</span>` : ''}</a>${controls}</span>`;
   }).join('');
   return `<nav class="conversation-nav" aria-label="${uiText("任务对话")}"><div class="conversation-tabs">${tabs}</div>
     ${writable ? `<button id="new-conversation" type="button"><span aria-hidden="true">＋</span> ${uiText("新建对话")}</button>` : ''}</nav>`;
@@ -1011,7 +1070,7 @@ function paintDetail(liveOnly) {
       ${feedHTML(live, turns)}
     </section>
     <section class="panel">
-      <div class="panel-h"><h3>${uiText("轮次明细")}</h3><span class="faint mono" style="font-size:12px">${turns.length} / ${totalTurns}</span></div>
+      <div class="panel-h"><h3>${uiText("轮次明细")}</h3>${d.cardManagement && d.card && !d.card.deleting && totalTurns ? `<button id="cleanup-turns" class="card-action" type="button">${uiText("清理失效轮次")}</button>` : ''}<span class="faint mono" style="font-size:12px">${turns.length} / ${totalTurns}</span></div>
       ${turnStrip(cur ? 'cur' : 'last', cur, live?.last || turns[0])}
       ${turnsTable(turns)}
       ${totalTurns > turns.length ? `<nav class="history-pages"><a href="#/turns/${encodeURIComponent(d.chatId)}/2">${uiText("查看更早轮次 →")}</a></nav>` : ''}
@@ -1064,6 +1123,8 @@ function paintDetail(liveOnly) {
       } catch (e) { window.alert(e.message); } finally { button.disabled = false; }
     };
   }
+  const cleanup = $('#cleanup-turns', app);
+  if (cleanup) cleanup.onclick = () => previewHistoryCleanup(d, cleanup);
   const addDialog = $('#new-conversation', app);
   if (addDialog) addDialog.onclick = () => newConversation(d.card, addDialog);
   const renameThread = $('#rename-conversation', app);
@@ -1211,6 +1272,9 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
   log.onscroll = () => {
     log.dataset.scrollable = String(log.scrollHeight > log.clientHeight);
     latest.hidden = atChatBottom(log);
+    if (latest.hidden && state.detail?.chatId === chatId && $('#chat-log', $('#app')) === log) {
+      markConversationSeen(threadId, thread.latestRendered);
+    }
   };
   latest.onclick = () => {
     log.focus({preventScroll:true});
@@ -1280,11 +1344,38 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
     };
     paintFiles();
   }
-  $('#chat-form', panel).onsubmit = async event => {
+  $('#chat-form', panel).onsubmit = event => {
     event.preventDefault();
-    const text = input.value.trim();
-    const files = thread.files;
-    if ((!text && !files.length) || thread.pending || thread.changingRole || thread.changingModel) return;
+    return send(input.value.trim(), thread.files, false);
+  };
+  thread.retry = async turn => {
+    if (thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel) return;
+    const original = thread.retryInputs?.get(turn.id || turn.localKey);
+    if (original || !turn.attachments?.length) {
+      return send(original?.text ?? turn.userInput, original?.files || [], true);
+    }
+    const files = [];
+    thread.restoringFiles = true;
+    repaintChat(threadId);
+    try {
+      for (const [index,name] of turn.attachments.entries()) {
+        const response = await fetch(turnAttachmentURL(turn.id,index), {redirect:'error'});
+        if (!response.ok) throw new Error(uiError((await response.json()).error));
+        files.push(new File([await response.blob()],name));
+      }
+    } catch (err) {
+      window.alert(uiText("无法读取原附件，重试未发送。") + ' ' + err.message);
+      return;
+    } finally {
+      thread.restoringFiles = false;
+      repaintChat(threadId);
+    }
+    if ($('#chat-log', $('#app')) === log) {
+      return send(recordedUpload(turn.userInput,turn.attachments).text,files,true);
+    }
+  };
+  async function send(text, files, retry) {
+    if ((!text && !files.length) || thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel) return;
     const headers = {Accept:'application/x-ndjson'};
     let body;
     if (files.length) {
@@ -1296,16 +1387,18 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
       headers['Content-Type'] = 'application/json';
       body = JSON.stringify({text, cardId});
     }
-    thread.files = [];
-    paintFiles();
-    if (picker) $('#attach-status', panel).textContent = '';
+    if (!retry) {
+      thread.files = [];
+      thread.draft = input.value = '';
+      paintFiles();
+      if (picker) $('#attach-status', panel).textContent = '';
+    }
     const startedAt = Date.now();
     const sent = {localKey:'local:' + (thread.nextKey = (thread.nextKey || 0) + 1),
       userInput:text, picked:files.map(file => file.name), startedAt, finishedAt:startedAt};
     thread.local.push(sent);
     thread.pending = true;
     thread.preview = new Map();
-    thread.draft = input.value = '';
     paintChatMessages(button, log, thread);
     if (modelSelection) $('#chat-model', panel).disabled = true;
     if (roleSelection) $('#chat-role',panel).disabled = true;
@@ -1337,6 +1430,10 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
       sent.partial = previewText(thread);
       sent.requestError = err.message || uiText("请检查轮次记录。");
     } finally {
+      if ((sent.isError || sent.requestError) && files.length) {
+        thread.retryInputs ||= new Map();
+        thread.retryInputs.set(sent.id || sent.localKey, {text, files});
+      }
       thread.pending = false;
       thread.local = thread.local.filter(turn => !hasRecordedReply(thread.history, turn));
       thread.preview = null;
@@ -1347,7 +1444,7 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
         if (state.detail?.chatId === chatId) paintDetail(true);
       }
     }
-  };
+  }
 }
 
 function updateRolePicker(panel,detail,live) {
@@ -1365,14 +1462,14 @@ function updateRolePicker(panel,detail,live) {
   select.value=id;
   const current=select.selectedOptions[0]?.text || label;
   $('#role-current',panel).textContent=current;
-  const busy=thread.pending || ['starting','running','waiting'].includes(live?.state);
+  const busy=thread.pending || thread.restoringFiles || ['starting','running','waiting'].includes(live?.state);
   const hasAlternative=panel.roleChoicesReady && Array.from(select.options).some(o=>!o.disabled && o.value!==id);
   select.disabled=!hasAlternative || busy || !!thread.changingRole || !!thread.changingModel;
   select.parentElement.title=busy?uiText("本轮结束后可切换角色"):current;
   panel.classList.toggle('saving-role',!!thread.changingRole);
   select.setAttribute('aria-busy',String(!!thread.changingRole));
   $('#role-status',panel).textContent=panel.roleError || '';
-  $('#chat-send',panel).disabled=!!(thread.pending || thread.changingRole || thread.changingModel);
+  $('#chat-send',panel).disabled=!!(thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel);
 }
 
 function mountRolePicker(panel,detail) {
@@ -1414,7 +1511,7 @@ function updateModelPicker(panel, detail, live) {
   const thread = chatThreads.get(chatThreadKey(detail.chatId, detail.card.id));
   const note = $('#model-status', panel);
   const preference = detail.modelPreference || '';
-  const busy = thread.pending || live?.state === 'running' || live?.state === 'waiting';
+  const busy = thread.pending || thread.restoringFiles || live?.state === 'running' || live?.state === 'waiting';
   const current = $('#model-current', panel);
   $('#model-default', panel).hidden = !panel.catalog || !!preference || !!detail.roleModel;
   if (detail.roleModel) {
@@ -1449,7 +1546,7 @@ function updateModelPicker(panel, detail, live) {
   note.textContent = detail.roleModel ? uiText("由角色指定") : thread.changingModel ? uiText("正在切换模型…") : panel.modelError || '';
   note.classList.toggle('role-model-note',!!detail.roleModel);
   select.parentElement.title = busy ? uiText("本轮完成后可更换模型") : select.title || uiText("选择模型");
-  $('#chat-send', panel).disabled = !!(thread.pending || thread.changingRole || thread.changingModel);
+  $('#chat-send', panel).disabled = !!(thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel);
 }
 
 function mountModelPicker(panel, detail) {
@@ -1539,11 +1636,95 @@ function paintChatPreview(log, thread, follow = atChatBottom(log)) {
   log.onscroll();
 }
 
-function attachmentLinks(turnId, files) {
-  if (!turnId || !files?.length) return '';
-  return `<div class="file-downloads">${files.map((name,i) =>
-    `<a download="${esc(name)}" href="/api/turns/${encodeURIComponent(turnId)}/attachments/${i}">${uiText("下载 ·")} ${esc(name)}</a>`).join('')}</div>`;
+function recordedUpload(input, files) {
+  // Strip only the generated suffix that matches this turn's uploaded files.
+  const lines = (input || '').trimEnd().split('\n');
+  const markers = [];
+  while (/^\[Image #\d+\](?:\s*\[Image #\d+\])*$/u.test(lines.at(-1))) {
+    markers.unshift(...lines.pop().match(/\[Image #\d+\]/g));
+    while (lines.at(-1) === '') lines.pop();
+  }
+  let imageCount = 0;
+  const refs = lines.slice(-files.length);
+  const images = new Set();
+  const matched = refs.length === files.length && files.every((name,i) => {
+    if (refs[i] === `图片 ${imageCount + 1}：${name}`) {
+      imageCount++;
+      images.add(i);
+      return true;
+    }
+    return refs[i].startsWith('文件："attachments-') && refs[i].endsWith('-' + name + '"');
+  }) && (!markers.length || (markers.length === imageCount && markers.every((m,i) => m === `[Image #${i+1}]`)));
+  const text = matched ? lines.slice(0,-files.length).join('\n').trimEnd() : input;
+  return {text:text || '', images:matched ? images : new Set()};
 }
+
+function turnAttachmentURL(turnId, index) {
+  return '/api/turns/' + encodeURIComponent(turnId) + '/attachments/' + index;
+}
+
+function uploadedMessageHTML(turnId, input, files) {
+  if (!turnId || !files?.length) return esc(input);
+  const {text,images} = recordedUpload(input,files);
+  const items = files.map((name,i) => {
+    const url = turnAttachmentURL(turnId,i);
+    const image = images.has(i) || /\.(png|jpe?g|gif|webp)$/i.test(name);
+    const preview = image ? ' data-image-preview' : '';
+    return `<a download="${esc(name)}" href="${url}"${preview} aria-label="${uiText("下载 ·")} ${esc(name)}">${esc(name)}</a>`;
+  });
+  return esc(text) + '<div class="file-downloads">' + items.join('') + '</div>';
+}
+
+// Delegate to the links because both transcript views replace their rows.
+let attachmentPreview;
+function closeAttachmentPreview() {
+  attachmentPreview?.image.remove();
+  attachmentPreview = null;
+}
+
+function openAttachmentPreview(event) {
+  const link = event.target.closest?.('a[data-image-preview]');
+  if (!link || attachmentPreview?.link === link || event.pointerType === 'touch') return;
+  closeAttachmentPreview();
+  const image = document.createElement('img');
+  image.className = 'attachment-preview';
+  image.alt = '';
+  image.hidden = true;
+  attachmentPreview = {link, image};
+  image.onerror = () => {
+    if (attachmentPreview?.image === image) closeAttachmentPreview();
+  };
+  image.onload = () => {
+    if (attachmentPreview?.image !== image) return;
+    if (!link.isConnected) return closeAttachmentPreview();
+    const rect = link.getBoundingClientRect();
+    const below = innerHeight - rect.bottom;
+    const above = rect.top;
+    image.style.maxHeight = Math.max(0, Math.min(260, Math.max(above, below) - 8)) + 'px';
+    image.hidden = false;
+    image.style.left = Math.max(8, Math.min(rect.left, innerWidth - image.offsetWidth - 8)) + 'px';
+    image.style.top = (below >= image.offsetHeight + 8 ? rect.bottom : rect.top - image.offsetHeight) + 'px';
+  };
+  document.body.appendChild(image);
+  image.src = link.href + '?preview=1';
+}
+
+document.addEventListener('pointerover', openAttachmentPreview);
+document.addEventListener('focusin', openAttachmentPreview);
+function leaveAttachmentPreview(event) {
+  if (!attachmentPreview) return;
+  const {link, image} = attachmentPreview;
+  if ((event.target === link || event.target === image) &&
+      event.relatedTarget !== image && event.relatedTarget !== link) closeAttachmentPreview();
+}
+document.addEventListener('pointerout', leaveAttachmentPreview);
+document.addEventListener('focusout', leaveAttachmentPreview);
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') closeAttachmentPreview();
+});
+window.addEventListener('hashchange', closeAttachmentPreview);
+window.addEventListener('resize', closeAttachmentPreview);
+document.addEventListener('scroll', closeAttachmentPreview, true);
 
 // A pruned recording may still have its index entry. Keep the copy received
 // by this browser until the recording can supply the same messages.
@@ -1568,9 +1749,8 @@ function chatTimeHTML(turn) {
 }
 
 function chatTurnHTML(turn, pending) {
-  const files = turn.attachments?.length ? attachmentLinks(turn.id, turn.attachments) :
-    (turn.picked || []).map(name => `<div>${uiText("附件：")}` + esc(name) + '</div>').join('');
-  const question = esc(turn.userInput) + files;
+  const question = uploadedMessageHTML(turn.id, turn.userInput, turn.attachments) +
+    (turn.attachments?.length ? '' : (turn.picked || []).map(name => `<div>${uiText("附件：")}${esc(name)}</div>`).join(''));
   const round = turn.number > 0 ? `<a class="chat-round" href="#/turn/${encodeURIComponent(turn.id)}" aria-label="${uiText("查看第 {n} 轮详情",{n:turn.number})}">${uiText("第 {n} 轮",{n:turn.number})}</a>` : '';
   const meta = [question ? `<span class="chat-author">${uiText("用户")}</span>` : '', chatTimeHTML(turn), round].filter(Boolean);
   const heading = meta.length ? `<div class="chat-meta">${meta.join('')}</div>` : '';
@@ -1589,7 +1769,7 @@ function chatTurnHTML(turn, pending) {
 }
 
 function paintChatMessages(button, log, thread, initial = false) {
-  if (button) button.disabled = thread.pending || !!thread.changingRole || !!thread.changingModel;
+  if (button) button.disabled = thread.pending || !!thread.restoringFiles || !!thread.changingRole || !!thread.changingModel;
   const follow = initial || atChatBottom(log);
   const top = log.scrollTop;
   const edge = log.getBoundingClientRect().top;
@@ -1621,10 +1801,22 @@ function paintChatMessages(button, log, thread, initial = false) {
   }
   if (placeholder) place('notice', 'chat-log-status', esc(thread.notice || uiText("暂无对话记录。")));
   for (const turn of turns) {
+    const sequence = turn.sequence || thread.history.get(turn.id)?.sequence;
+    if (sequence) thread.latestRendered = Math.max(thread.latestRendered || 0, sequence);
     const el = place(turn.localKey || 'turn:' + turn.id, 'chat-turn');
+    const canRetry = button && (turn.isError || turn.requestError) &&
+      (thread.retryInputs?.has(turn.id || turn.localKey) || (turn.id && turn.userInput && turn.attachments?.length) || (turn.userInput && !turn.attachments?.length && !turn.picked?.length));
     if (el.renderedTurn !== turn || local.has(turn)) {
-      paintHTML(el, chatTurnHTML(turn, thread.pending && turn === thread.local.at(-1)));
+      paintHTML(el, chatTurnHTML(turn, thread.pending && turn === thread.local.at(-1)) +
+        (canRetry ? `<button type="button" class="card-action chat-retry">${uiText("重试此消息")}</button>` : ''));
       el.renderedTurn = turn;
+    }
+    if (canRetry) {
+      const retry = el.querySelector('.chat-retry');
+      if (retry) {
+        retry.disabled = button.disabled;
+        retry.onclick = () => thread.retry(turn);
+      }
     }
   }
   if (thread.pending) paintChatPreview(log, thread, false);
@@ -1734,7 +1926,28 @@ function feedHTML(live, turns) {
 function stopPill(t) {
   return t.isError
     ? `<span class="pill bad" title="${esc(t.stopReason || 'error')}">${esc(({cancelled:uiText("已取消"),error:uiText("执行失败"),error_during_execution:uiText("执行失败")})[t.stopReason] || uiText("执行失败"))}</span>`
+      + (t.failureHandled ? ` <span class="pill">${uiText("已处理")}</span>` : '')
     : `<span class="pill ok" title="${esc(t.stopReason || 'success')}">${esc(({success:uiText("已完成"),completed:uiText("已完成"),cancelled:uiText("已取消"),max_steps:uiText("达到步数上限")})[t.stopReason] || t.stopReason || uiText("已完成"))}</span>`;
+}
+
+function handlingButton(turn) {
+  return turn.isError ? `<button type="button" class="card-action" data-handle-turn="${esc(turn.id)}" data-handled="${!!turn.failureHandled}">${turn.failureHandled ? uiText("恢复待处理") : uiText("标记已处理")}</button>` : '';
+}
+
+function bindHandlingButtons(app) {
+  const origin = location.hash;
+  for (const button of app.querySelectorAll('[data-handle-turn]')) {
+    button.onclick = async event => {
+      event.stopPropagation();
+      button.disabled = true;
+      try {
+        await mutateCard('/api/turns/' + encodeURIComponent(button.dataset.handleTurn) + '/handling','PUT',{handled:button.dataset.handled !== 'true'});
+        if (location.hash === origin) await route();
+      } catch (err) {
+        if (location.hash === origin) window.alert(err.message);
+      } finally { button.disabled = false; }
+    };
+  }
 }
 
 // turnCells renders the cells every turn table shares. Column variants that
@@ -1754,9 +1967,9 @@ function turnCells(t, whenFmt) {
 // turnsTable lists recent turns inside a fixed-height scroller so a long
 // history does not stretch the whole page. The scroll position survives the
 // per-snapshot repaint through data-scroll.
-function turnsTable(turns, whenFmt = ts) {
+function turnsTable(turns, whenFmt = ts, canHandle = false) {
   if (!turns.length) return `<div class="empty">${uiText("还没有完成的轮次。")}</div>`;
-  const rows = turns.map((t) => `<tr class="clickable" data-turn="${esc(t.id)}">${turnCells(t, whenFmt)}<td>${stopPill(t)}</td></tr>`).join('');
+  const rows = turns.map((t) => `<tr class="clickable" data-turn="${esc(t.id)}">${turnCells(t, whenFmt)}<td>${stopPill(t)} ${canHandle ? handlingButton(t) : ''}</td></tr>`).join('');
   return `<div class="tablescroll" data-scroll="turns"><table>
     <thead><tr><th>${uiText("时间")}</th><th class="r">${uiText("耗时")}</th><th class="r">${uiText("步数")}</th><th class="r">${uiText("工具")}</th>
       <th class="r">${uiText("输入")}</th><th class="r">${uiText("缓存")}</th><th class="r">${uiText("输出")}</th><th class="r">${uiText("上下文")}</th><th>${uiText("状态")}</th></tr></thead>
@@ -1831,7 +2044,7 @@ async function renderTurn(id) {
     <div class="panel turnsummary">
       <div class="turnsummary-main">
         <span class="mono turnrun">${esc(t.runId || t.id)}</span>
-        ${stopPill(t)}
+        ${stopPill(t)} ${data.canHandleFailures ? handlingButton(t) : ''}
         <span class="faint mono turnwhen">${dt(t.startedAt)} → ${dt(t.finishedAt)} · ${fmtMs(t.durationMs)}</span>
       </div>
       <div class="turnsplit">
@@ -1850,7 +2063,7 @@ async function renderTurn(id) {
     <div class="panel turnpanel">
       <div class="panel-h"><h3>${uiText("对话")}</h3></div>
       <div class="turnbody">
-        ${data.userInput || data.attachments?.length ? `<div class="turnmsg"><div class="turnmsg-k">${uiText("用户")}</div><div class="turnmsg-v">${esc(data.userInput || '')}${attachmentLinks(t.id,data.attachments)}</div></div>` : ''}
+        ${data.userInput || data.attachments?.length ? `<div class="turnmsg"><div class="turnmsg-k">${uiText("用户")}</div><div class="turnmsg-v">${uploadedMessageHTML(t.id,data.userInput,data.attachments)}</div></div>` : ''}
         ${data.assistantReply ? `<div class="turnmsg"><div class="turnmsg-k">${uiText("回复")}</div><div class="turnmsg-v md">${renderMarkdown(data.assistantReply)}</div></div>` : ''}
         ${(!data.userInput && !data.assistantReply && !data.attachments?.length) ? `<div class="empty">${uiText("该轮次没有录制消息内容（早期数据，或录制文件已被清理）。")}</div>` : ''}
       </div>
@@ -1860,6 +2073,7 @@ async function renderTurn(id) {
       <div class="panel-h"><h3>${uiText("执行流水")}</h3><span class="faint mono" style="font-size:12px">${acts.length} ${uiText("条 · 最新在前")}</span></div>
       ${acts.length ? `<div class="evlist">${acts.map(activityRow).join('')}</div>` : `<div class="empty">${uiText("没有记录工具活动。")}</div>`}
     </div>`;
+  bindHandlingButtons(app);
 }
 
 // bindTurnRows makes every turn row open that turn's page. Call it after any
@@ -2003,13 +2217,13 @@ async function renderTurnHistory(filter, page) {
   page = Number.isSafeInteger(page) && page > 0 ? page : 1;
   const byChat = filter.chatId !== undefined;
   const key = encodeURIComponent(filter.chatId || '');
-  const base = byChat ? '#/turns/'+key : '#/failed-turns/'+filter.from+'/'+filter.to;
-  const title = byChat ? uiText("轮次明细") : uiText("失败轮次");
+  const base = byChat ? '#/turns/'+key : (filter.pending ? '#/pending-failures/' : '#/failed-turns/')+filter.from+'/'+filter.to;
+  const title = byChat ? uiText("轮次明细") : filter.pending ? uiText("待处理的失败轮次") : uiText("失败轮次");
   const back = byChat ? `<a class="backlink" href="#/session/${key}">${uiText("返回会话")}</a>` : `<a class="backlink" href="#/overview">${uiText("返回概览")}</a>`;
   if (!byChat && ![filter.from,filter.to].every(n => /^\d+$/.test(n))) {
     app.innerHTML = pageError(title,new Error(uiText("时间范围无效")),back); return;
   }
-  const query = byChat ? 'chatId='+key : 'failed=1&from='+filter.from+'&to='+filter.to;
+  const query = byChat ? 'chatId='+key : (filter.pending ? 'pendingFailures=1' : 'failed=1')+'&from='+filter.from+'&to='+filter.to;
   let data;
   try { data = await api(`/api/turns?${query}&limit=${size}&offset=${(page-1)*size}`); }
   catch (e) { if (location.hash === target) app.innerHTML = pageError(title,e,back); return; }
@@ -2018,10 +2232,11 @@ async function renderTurnHistory(filter, page) {
   if (page > pages) { location.hash = base+'/'+pages; return; }
   const period = byChat ? '' : `<p class="page-note">${dt(Number(filter.from))} — ${dt(Number(filter.to))}</p>`;
   app.innerHTML = pageHeading(title,back,data.total) + period +
-    `<section class="panel">${turnsTable(data.turns || [],byChat ? ts : dt)}<nav class="history-pages" aria-label="${uiText("历史轮次分页")}">
+    `<section class="panel">${filter.pending && !data.total ? `<div class="empty">${uiText("所选时段没有待处理的失败轮次。")}</div>` : turnsTable(data.turns || [],byChat ? ts : dt, data.canHandleFailures)}<nav class="history-pages" aria-label="${uiText("历史轮次分页")}">
       ${page > 1 ? `<a href="${base}/${page-1}">${uiText("上一页")}</a>` : ''}
       <span>${page} / ${pages}</span>${page < pages ? `<a href="${base}/${page+1}">${uiText("下一页")}</a>` : ''}
     </nav></section>`;
+  bindHandlingButtons(app);
   bindTurnRows(app);
 }
 
