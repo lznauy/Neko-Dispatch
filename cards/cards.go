@@ -287,8 +287,15 @@ func (r *Registry) FinishDelete(ctx context.Context, id string) error {
 	if _, err = tx.ExecContext(ctx, "DELETE FROM task_origins WHERE card_id=? AND EXISTS(SELECT 1 FROM cards WHERE id=? AND deleting=1)", id, id); err != nil {
 		return err
 	}
-	if _, err = tx.ExecContext(ctx, "DELETE FROM cards WHERE id=? AND deleting=1", id); err != nil {
+	var workspaceID string
+	err = tx.QueryRowContext(ctx, "DELETE FROM cards WHERE id=? AND deleting=1 RETURNING workspace_id", id).Scan(&workspaceID)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if workspaceID != "" {
+		if _, err := tx.ExecContext(ctx, deleteUnusedDefaults+" AND id=?", workspaceID); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

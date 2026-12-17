@@ -62,6 +62,8 @@ You only need a browser and a configured NekoCode runtime for this walkthrough. 
 | Task template | Templates and roles | Save a prompt with a global role that can run independently. Run it manually or reference it from a schedule or event rule. Dispatch records the template version when it queues each run. |
 | Connection and trigger rule | Triggers and connections | A connection holds the settings for a bot or external service. A rule selects the messages or events to handle, the workspace, and the instructions. A dashboard-only schedule can run on its own. |
 
+Deleting a task removes its default workspace from the catalog once no references remain. Startup also clears unused default registrations left by older versions. Directories, files, and custom workspaces are preserved.
+
 ### Where roles come from
 
 Open **Templates and roles → Agent roles** to see global roles. Dispatch discovers role packages through NekoCode, which resolves their tools, skills, and MCP dependencies at run time.

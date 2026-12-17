@@ -314,3 +314,85 @@ func TestManualTaskCannotSelectAnotherTasksDefaultWorkspace(t *testing.T) {
 		t.Fatalf("other task accepted private workspace: %v", err)
 	}
 }
+
+func TestDefaultWorkspaceCleanup(t *testing.T) {
+	ctx := t.Context()
+	reg, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+	custom, err := reg.RegisterWorkspace(ctx, "custom", t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err := reg.Create(ctx, "task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	file := filepath.Join(dir, "keep")
+	if err := os.WriteFile(file, []byte("saved"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.BackfillWorkspace(ctx, task, dir, true); err != nil {
+		t.Fatal(err)
+	}
+	marked := func(id string) {
+		t.Helper()
+		if err := reg.MarkDeleting(ctx, id, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	marked(task.ID)
+	if err := reg.PruneDefaultWorkspaces(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := reg.Workspaces(ctx); err != nil || len(rows) != 2 {
+		t.Fatalf("removed a pending deletion: %v %v", rows, err)
+	}
+	if err := reg.FinishDelete(ctx, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	shared, err := reg.CreateInWorkspace(ctx, "shared", custom.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	marked(shared.ID)
+	if err := reg.FinishDelete(ctx, shared.ID); err != nil {
+		t.Fatal(err)
+	}
+	if rows, err := reg.Workspaces(ctx); err != nil || len(rows) != 1 || rows[0] != custom {
+		t.Fatal(rows, err)
+	}
+	if data, err := os.ReadFile(file); err != nil || string(data) != "saved" {
+		t.Fatal(string(data), err)
+	}
+}
+
+func TestPruneLegacyDefaultWorkspaces(t *testing.T) {
+	ctx := t.Context()
+	reg, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+	for _, id := range []string{"orphan", "scheduled", "bound"} {
+		if _, err := reg.db.Exec("INSERT INTO workspaces(id,name,path,origin) VALUES(?,?,?,'default')", id, id, t.TempDir()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := reg.db.Exec(`INSERT INTO schedules(id,title,prompt,next_at,interval_minutes,workspace_id) VALUES('p','p','p',1,0,'scheduled');
+	INSERT INTO cards(route,id,source,title,workspace_id) VALUES('a','a','dashboard','a','bound')`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := reg.PruneDefaultWorkspaces(ctx); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := reg.Workspaces(ctx)
+		if err != nil || len(rows) != 2 || rows[0].ID != "bound" || rows[1].ID != "scheduled" {
+			t.Fatal(rows, err)
+		}
+	}
+}

@@ -22,6 +22,19 @@ type Workspace struct {
 
 var ErrWorkspace = errors.New("工作区无效")
 
+// Only remove registrations. Task directories may contain user files.
+const deleteUnusedDefaults = `DELETE FROM workspaces WHERE origin='default'
+ AND NOT EXISTS (SELECT 1 FROM cards WHERE workspace_id=workspaces.id OR legacy_cwd=workspaces.path)
+ AND NOT EXISTS (SELECT 1 FROM schedules WHERE workspace_id=workspaces.id)
+ AND NOT EXISTS (SELECT 1 FROM tickets WHERE workspace=workspaces.path)`
+
+// PruneDefaultWorkspaces repairs registrations left by older releases after
+// the router has restored bindings for historical tasks.
+func (r *Registry) PruneDefaultWorkspaces(ctx context.Context) error {
+	_, err := r.db.ExecContext(ctx, deleteUnusedDefaults)
+	return err
+}
+
 func (r *Registry) Workspaces(ctx context.Context) ([]Workspace, error) {
 	rows, err := r.db.QueryContext(ctx, "SELECT id,name,path,origin FROM workspaces ORDER BY name,path")
 	if err != nil {

@@ -109,7 +109,7 @@ func (r *Router) BackfillWorkspaces(ctx context.Context) error {
 			return err
 		}
 	}
-	return nil
+	return reg.PruneDefaultWorkspaces(ctx)
 }
 
 // cardDir prepares the same directory for workers and attachments.
