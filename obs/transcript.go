@@ -9,6 +9,7 @@ import (
 )
 
 type transcriptTurn struct {
+	StopReason     string   `json:"stopReason,omitempty"`
 	Sequence       int64    `json:"sequence"`
 	ID             string   `json:"id"`
 	StartedAt      int64    `json:"startedAt,omitempty"`
@@ -25,7 +26,7 @@ type transcriptTurn struct {
 // Pages share the ordering of the detail view. Anchor the first page to its
 // observed head so a concurrent completion does not shift earlier pages.
 func (s *Store) transcriptPage(ctx context.Context, chat, through, before, after string, limit int) ([]transcriptTurn, string, error) {
-	query := `SELECT t.id, t.turn_id, t.started_at, t.finished_at, t.session_id, t.run_id, t.is_error, t.error, COALESCE(f.manifest,'')
+	query := `SELECT t.id, t.turn_id, t.started_at, t.finished_at, t.session_id, t.run_id, t.is_error, t.stop_reason, t.error, COALESCE(f.manifest,'')
 		FROM turns t LEFT JOIN turn_files f ON f.turn_id=t.turn_id WHERE t.chat_id=?`
 	args := []any{chat}
 	const anchor = ` (SELECT finished_at, id FROM turns WHERE chat_id=? AND turn_id=?)`
@@ -52,7 +53,7 @@ func (s *Store) transcriptPage(ctx context.Context, chat, through, before, after
 		}
 		var turn transcriptTurn
 		var manifest string
-		if err := rows.Scan(&turn.Sequence, &turn.ID, &turn.StartedAt, &turn.FinishedAt, &turn.sessionID, &turn.runID, &turn.IsError, &turn.Error, &manifest); err != nil {
+		if err := rows.Scan(&turn.Sequence, &turn.ID, &turn.StartedAt, &turn.FinishedAt, &turn.sessionID, &turn.runID, &turn.IsError, &turn.StopReason, &turn.Error, &manifest); err != nil {
 			return nil, "", err
 		}
 		if manifest != "" {

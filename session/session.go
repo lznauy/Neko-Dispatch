@@ -72,17 +72,17 @@ type Session struct {
 	stdin  io.WriteCloser
 	cancel context.CancelFunc
 
-	modelMu      sync.Mutex
-	modelReplies map[string]chan modelResponse
-	resumeReady  chan struct{} // closed by the reader before any resumed input can be sent
-	resumeErr    error
-	restoreModel string // guarded by sendMu
-	writeMu      sync.Mutex
-	seenMu       sync.Mutex
-	seen         map[string]bool // user message uuid 去重
-	pid          int
-	sessionMu    sync.Mutex
-	sessionID    string // 当前会话 ID，从子进程帧中提取
+	controlMu      sync.Mutex
+	controlReplies map[string]chan controlResponse
+	resumeReady    chan struct{} // closed by the reader before any resumed input can be sent
+	resumeErr      error
+	restoreModel   string // guarded by sendMu
+	writeMu        sync.Mutex
+	seenMu         sync.Mutex
+	seen           map[string]bool // user message uuid 去重
+	pid            int
+	sessionMu      sync.Mutex
+	sessionID      string // 当前会话 ID，从子进程帧中提取
 
 	// sendMu keeps input registration in the same order as user frames on stdin.
 	sendMu  sync.Mutex
@@ -111,7 +111,7 @@ type Session struct {
 func New(opts Options, observerFor func(*Stats) Observer) *Session {
 	opts.Bin = executable(opts.Bin)
 	s := &Session{
-		modelReplies: make(map[string]chan modelResponse), restoreModel: opts.ModelPreference,
+		controlReplies: make(map[string]chan controlResponse), restoreModel: opts.ModelPreference,
 		seen: make(map[string]bool), stats: NewStats(),
 		ctxPollIDs: make(map[string]struct{}), ctxDone: make(chan struct{}),
 		runByRequest: make(map[string]*pendingRun),
@@ -466,9 +466,7 @@ func (s *Session) observe(f *wireFrame, raw []byte, onFrame Handler) {
 		// Settle through the runtime's observe.run projection when available;
 		// the result frame supplies tokens and is the fallback after settleWait.
 		rec = s.stats.Capture(rec)
-		completed := f.StopReason == "" || f.StopReason == "completed" || f.StopReason == "success"
-		if rec.ToolErrors > 0 && completed && (f.Subtype == "" || f.Subtype == "success") &&
-			len(f.Errors) == 0 && strings.TrimSpace(f.Result) != "" {
+		if rec.IsError && f.completedWithAnswer(rec.ToolErrors) {
 			rec.IsError = false
 		}
 		s.beginRunObservation(rec, onFrame)
@@ -476,6 +474,26 @@ func (s *Session) observe(f *wireFrame, raw []byte, onFrame Handler) {
 		s.answerControl(raw)
 	case "control_response":
 		s.observeControlResponse(f)
+	}
+}
+
+// Tool failures may arrive via observe.run after chat delivery. An explicit
+// success with a final answer can override an aggregate is_error immediately.
+func (f *wireFrame) completedWithAnswer(toolErrors int) bool {
+	if f.Fatal || f.Error != "" || f.ErrorCode != "" || len(f.Errors) != 0 || strings.TrimSpace(f.Result) == "" {
+		return false
+	}
+	if f.Subtype != "" && f.Subtype != "success" {
+		return false
+	}
+	switch f.StopReason {
+	case "completed", "success":
+		return true
+	case "":
+		// Legacy frames with no terminal status need evidence of a tool error.
+		return f.Subtype == "success" || toolErrors > 0
+	default:
+		return false
 	}
 }
 
@@ -489,7 +507,11 @@ func (s *Session) observeSystem(f *wireFrame, obs Observer, onFrame Handler) {
 		}
 		s.stats.SetSession(f.boundSessionID(), init)
 		obs.SessionID(f.boundSessionID(), init)
-		s.stats.startRun(f.RunID, model, "thinking", f.Source.Kind == "task_completion" && f.RunID != "")
+		s.replyMu.Lock()
+		dest := s.replies[f.UserMessageUUID]
+		dashboard := dest != nil && dest.dashboard
+		s.replyMu.Unlock()
+		s.stats.startRun(f.RunID, model, "thinking", f.Source.Kind == "task_completion" && f.RunID != "", dashboard && s.stats.Capability("interrupt"))
 	case "session_changed":
 		s.stats.SetSession(f.SessionID, nil)
 		obs.SessionID(f.SessionID, nil)
@@ -630,10 +652,11 @@ func (s *Session) AskWithAttachments(ctx context.Context, id, text string, files
 	if err := s.awaitResume(ctx); err != nil {
 		return TurnRecord{}, err
 	}
-	if id == "" {
+	dashboard := id == ""
+	if dashboard {
 		id = uuidgen.NewString()
 	}
-	dest := &replyDestination{result: make(chan TurnRecord, 1), streaming: preview != nil}
+	dest := &replyDestination{dashboard: dashboard, result: make(chan TurnRecord, 1), streaming: preview != nil}
 	reply := dest.result
 	if err := s.submitQuestion(id, text, files, dest); err != nil {
 		return TurnRecord{}, err
@@ -853,17 +876,17 @@ func (s *Session) observeControlResponse(f *wireFrame) {
 	if id == "" {
 		return
 	}
-	if strings.HasPrefix(id, "model-") {
-		s.modelMu.Lock()
-		reply := s.modelReplies[id]
-		delete(s.modelReplies, id)
-		s.modelMu.Unlock()
+	if strings.HasPrefix(id, "control-") {
+		s.controlMu.Lock()
+		reply := s.controlReplies[id]
+		delete(s.controlReplies, id)
+		s.controlMu.Unlock()
 		if reply != nil {
 			msg := f.Response.Error
 			if f.Response.Subtype != "success" && msg == "" {
-				msg = "NekoCode 拒绝了模型请求"
+				msg = "NekoCode 拒绝了控制请求"
 			}
-			reply <- modelResponse{Body: f.Response.Body, Error: msg}
+			reply <- controlResponse{Body: f.Response.Body, Error: msg}
 		}
 		return
 	}
@@ -1027,4 +1050,18 @@ func truncateDetail(s string) string {
 		return s
 	}
 	return string(r[:maxToolDetail]) + "…"
+}
+
+// Interrupt only targets the live dashboard turn. The headless interrupt
+// applies to the foreground run, so serialize it with new user submissions.
+func (s *Session) Interrupt(ctx context.Context, userID, runID string) error {
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	cur := s.stats.Snapshot("").Current
+	if cur == nil || !cur.Interruptible || userID == "" || runID == "" || cur.UserUUID != userID || cur.RunID != runID {
+		return errors.New("当前轮次已变更或无法停止")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return s.controlRequest(ctx, map[string]string{"subtype": "interrupt"}, nil)
 }

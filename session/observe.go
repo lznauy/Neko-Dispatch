@@ -103,7 +103,7 @@ func (s *Session) takeReply(id string) *replyDestination {
 }
 
 func deliverReply(onFrame Handler, rec TurnRecord, reply *replyDestination) TurnRecord {
-	if rec.IsError && rec.ResultText == "" {
+	if rec.IsError && rec.ResultText == "" && rec.StopReason != "cancelled" {
 		rec.ResultText = "执行出错，请稍后重试。"
 	}
 	if reply != nil {

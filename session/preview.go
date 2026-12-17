@@ -12,6 +12,7 @@ type TextEdit struct {
 type PreviewHandler func([]TextEdit) error
 
 type replyDestination struct {
+	dashboard   bool
 	result      chan TurnRecord
 	attachments []StoredAttachment
 	// Accessed under Session.replyMu. The subprocess reader never waits for HTTP.

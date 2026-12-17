@@ -203,6 +203,7 @@ func Run() {
 			return session.DiscoverRoles(ctx, cfg.bin, project)
 		}
 		if cfg.obsChat {
+			actions.Interrupt = rt.Interrupt
 			actions.Models = rt.Models
 			actions.SetRole = rt.ChangeRole
 			actions.SetModel = func(req context.Context, key, id, name string) error { return rt.ChangeModel(ctx, req, key, id, name) }

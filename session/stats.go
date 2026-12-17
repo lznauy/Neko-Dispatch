@@ -138,13 +138,14 @@ type TokenTotals struct {
 
 // TurnLive is the in-flight turn projection used by the live dashboard.
 type TurnLive struct {
-	Activities []Activity `json:"activities,omitempty"`
-	UserUUID   string     `json:"userUuid"`
-	RunID      string     `json:"run_id,omitempty"`
-	StartedAt  time.Time  `json:"startedAt"`
-	Phase      string     `json:"phase"`
-	ToolCalls  int        `json:"toolCalls"`
-	ToolErrors int        `json:"toolErrors"`
+	Interruptible bool       `json:"interruptible,omitempty"`
+	Activities    []Activity `json:"activities,omitempty"`
+	UserUUID      string     `json:"userUuid"`
+	RunID         string     `json:"run_id,omitempty"`
+	StartedAt     time.Time  `json:"startedAt"`
+	Phase         string     `json:"phase"`
+	ToolCalls     int        `json:"toolCalls"`
+	ToolErrors    int        `json:"toolErrors"`
 }
 
 // Snapshot summarizes one session. It never contains user content.
@@ -403,10 +404,10 @@ func (s *Stats) advanceTurnLocked() {
 
 // Started records the run id once system/init is observed.
 func (s *Stats) Started(runID, model, phase string) {
-	s.startRun(runID, model, phase, false)
+	s.startRun(runID, model, phase, false, false)
 }
 
-func (s *Stats) startRun(runID, model, phase string, coordinator bool) {
+func (s *Stats) startRun(runID, model, phase string, coordinator, interruptible bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if coordinator {
@@ -424,6 +425,7 @@ func (s *Stats) startRun(runID, model, phase string, coordinator bool) {
 	s.notifyActivityLocked()
 	if runID != "" {
 		s.current.RunID = runID
+		s.current.Interruptible = interruptible && !coordinator
 	}
 	if model != "" {
 		s.model = model

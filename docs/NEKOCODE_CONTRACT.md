@@ -105,6 +105,7 @@
 
 | 方法 | 参数 → 成功字段 | 调用条件、确认与降级 |
 | --- | --- | --- |
+| `interrupt` | 仅发 subtype，保留排队消息 | 面板仅允许中断由面板发起且已收到 init 的当前轮次。发送前校验消息 UUID 和 run_id。控制应答只确认请求，最终状态以 result 为准。 |
 | `model.set` | `model` 传配置名 → `model: string` | 在目标对话的空闲进程切换，首轮前也可调用。指定非空配置键时直接发请求；恢复默认时才重新探测目录。等待匹配 ID、success 和非空模型应答。回显可为底层模型标识，不要求等于配置名。确认后才存本地 `cards.db/conversation_models`（route、card_id、model）；进程重建时在第一条用户输入前重放。恢复默认时应用新探测到的 active 并清除本地偏好。明确拒绝返回错误；确认状态不明或本地保存失败则关闭该代进程。若保存的配置键失效，重放失败时本条输入不会发出。上游必须维持 `SwitchSessionModel → SwitchModelRuntime` 的会话级语义，面板操作不能改写 NekoCode 全局配置，也不能回退到写全局默认值的命令。 |
 | `context.snapshot` | 无 → `context: object` | 每 15 秒检查一次，仅在已宣告能力且会话空闲时拉取；运行中也可从推送的 `context_updated` 更新。两条路径要求 `context.budget > 0`。失败或应答过期略过。 |
 | `observe.run` | `run_id` → `run: object, tools: array` | 有能力且轮次有 run ID 时，在 result 后查询一次。500 毫秒内合并运行时长、计数、错误与工具轨迹；无能力、失败、断连、超时则按 result/帧统计结算。每轮只结算一次，迟到响应丢弃。当前实现对成功但尚在更新的投影不再重试。上下文与运行观测共享最多 16 个待匹配请求标记；模型 RPC 独立匹配。 |
@@ -159,7 +160,7 @@
 
 ## 6. 升级时怎样定位和验收
 
-1. 记录旧版和候选版的源码 revision、实际二进制路径及 `go version -m <bin>`（源码构建可另记工作树状态）。先看第 1 节对应的上游变更；协议号相同时也要检查 RPC 语义、CLI 默认值和磁盘布局。每次核对从生产源码的 `exec.CommandContext`、`modelRequest(`、`s.send(`、`DeleteSaved(` 和对 `session.json`、`events.jsonl` 的访问入手；另查 Docker 入口和上游 `headless/{server,control,management,events,background_interactions}.go`，避免只按旧方法清单搜索。
+1. 记录旧版和候选版的源码 revision、实际二进制路径及 `go version -m <bin>`（源码构建可另记工作树状态）。先看第 1 节对应的上游变更；协议号相同时也要检查 RPC 语义、CLI 默认值和磁盘布局。每次核对从生产源码的 `exec.CommandContext`、`controlRequest(`、`s.send(`、`DeleteSaved(` 和对 `session.json`、`events.jsonl` 的访问入手；另查 Docker 入口和上游 `headless/{server,control,management,events,background_interactions}.go`，避免只按旧方法清单搜索。
 2. 对新增可选字段，用旧、新两份脱敏帧验证同一解码路径。字段改型在 `session/` 做双读，回放格式改动在 `obs/` 保留旧样本；将新方法的能力检查和降级放在调用处。会话归属、模型参数和删除应答不可用猜测补齐。
 3. 运行下列回归，先对旧二进制、再对候选二进制运行相同用例。两个真机测试均使用临时 HOME 和本机模拟模型服务，需允许本机回环端口。按实际部署选择 `cmd/headless` 或 `cmd/tui` 构建。
 

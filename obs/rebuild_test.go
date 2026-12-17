@@ -80,6 +80,9 @@ func TestRebuildFromRecordedRuns(t *testing.T) {
 	if got.StepCount != 7 || got.StopReason != "success" {
 		t.Errorf("summary = steps %d stop %q", got.StepCount, got.StopReason)
 	}
+	if got.IsError {
+		t.Error("recovered tool failure marked completed turn as failed")
+	}
 	if got.ToolCalls != 2 || got.ToolErrors != 1 {
 		t.Errorf("tools = %d/%d", got.ToolCalls, got.ToolErrors)
 	}

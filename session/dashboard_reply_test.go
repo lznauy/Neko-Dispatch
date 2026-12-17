@@ -151,3 +151,61 @@ func TestPreviewOverloadRetractsDeliveredDraft(t *testing.T) {
 		t.Fatalf("overloaded preview left an unretracted draft: streaming=%v edits=%d", dest.streaming, len(dest.edits))
 	}
 }
+
+func TestDashboardInterruptKeepsQueue(t *testing.T) {
+	s, in := newBufferedPipeSession(t)
+	result := make(chan TurnRecord, 1)
+	go func() { rec, _ := s.Ask(t.Context(), "question"); result <- rec }()
+	dec := json.NewDecoder(in)
+	var input struct{ UUID string }
+	if err := dec.Decode(&input); err != nil {
+		t.Fatal(err)
+	}
+	id := input.UUID
+	s.observe(&wireFrame{Type: "system", Subtype: "init", RunID: "r1", UserMessageUUID: id, Capabilities: []string{"interrupt"}}, nil, nil)
+	if !s.Snapshot("").Current.Interruptible {
+		t.Fatal("no stop action")
+	}
+	if err := s.Interrupt(t.Context(), id, "stale"); err == nil {
+		t.Fatal("accepted stale run")
+	}
+	if err := s.Interrupt(t.Context(), "other", "r1"); err == nil {
+		t.Fatal("accepted other input")
+	}
+	if err := s.Send("next", "queued"); err != nil {
+		t.Fatal(err)
+	}
+	if err := dec.Decode(&input); err != nil || input.UUID != "next" {
+		t.Fatal(err, input)
+	}
+	done := make(chan error, 1)
+	go func() { done <- s.Interrupt(t.Context(), id, "r1") }()
+	var request struct {
+		RequestID string `json:"request_id"`
+		Request   struct {
+			Subtype      string
+			CancelQueued bool `json:"cancel_queued"`
+		}
+	}
+	if err := dec.Decode(&request); err != nil || request.Request.Subtype != "interrupt" || request.Request.CancelQueued || request.RequestID == "" {
+		t.Fatal(err, request)
+	}
+	ack := wireFrame{Type: "control_response"}
+	ack.Response.RequestID = request.RequestID
+	ack.Response.Subtype = "success"
+	s.observe(&ack, nil, nil)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	s.observe(&wireFrame{Type: "result", UserMessageUUID: id, RunID: "r1", StopReason: "cancelled", IsError: true}, nil, nil)
+	if rec := <-result; rec.StopReason != "cancelled" {
+		t.Fatal(rec)
+	}
+	s.observe(&wireFrame{Type: "system", Subtype: "init", RunID: "r2", UserMessageUUID: "next", Capabilities: []string{"interrupt"}}, nil, nil)
+	if cur := s.Snapshot("").Current; cur == nil || cur.UserUUID != "next" || cur.Interruptible {
+		t.Fatal(cur)
+	}
+	if err := s.Interrupt(t.Context(), id, "r1"); err == nil {
+		t.Fatal("old stop affected next turn")
+	}
+}

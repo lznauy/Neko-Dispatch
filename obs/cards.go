@@ -16,6 +16,7 @@ import (
 )
 
 type CardActions struct {
+	Interrupt          func(context.Context, string, string, string) error
 	RolePackages       func(context.Context, string) (session.RoleCatalog, error)
 	SessionBindings    func() (map[string]string, error)
 	CanBindWorkspace   func(context.Context, cards.Card, cards.Workspace) error

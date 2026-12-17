@@ -308,6 +308,16 @@ test('a main tool clears the visible preview and subsequent answer streams norma
   assert.doesNotMatch(d.app.querySelector('#chat-log').innerHTML, /先检查配置/);
 });
 
+test('a completed reply with tool errors has no retry action', async () => {
+  const d = dashboard(() => ({reply:'最终结论', isError:false, toolErrors:2}));
+  d.run('state.detail={chatId:"one",chatEnabled:true,turnsList:[]}; paintDetail(false)');
+  d.app.querySelector('#chat-input').value = '检查配置';
+  await d.app.querySelector('#chat-form').onsubmit({preventDefault(){}});
+  const log = d.app.querySelector('#chat-log').innerHTML;
+  assert.match(log, /最终结论/);
+  assert.doesNotMatch(log, /重试此消息|执行失败/);
+});
+
 test('retry sends the failed input once and preserves the current draft', async () => {
   const messages = [];
   const d = dashboard((path, options) => {
@@ -387,4 +397,92 @@ test('retrying a recorded upload restores the original file and omits recording 
   assert.equal(message.get('text'),'看看这是什么？');
   assert.equal(message.get('files').name,'image.png');
   assert.equal(await message.get('files').text(),'original bytes');
+});
+
+test('dragging tabs persists per task and ignores removed conversations', () => {
+  const saved = new Map();
+  function mount(card, keys) {
+    const d = dashboard();
+    const tabs = d.context.document.createElement('div');
+    d.context.localStorage = {getItem:key=>saved.get(key), setItem:(key,value)=>saved.set(key,value)};
+    d.context.Node = {DOCUMENT_POSITION_FOLLOWING:4};
+    for (const key of keys) {
+      const tab = d.context.document.createElement('span');
+      tab.dataset.key = key;
+      tab.classList = {add(){}, remove(){}};
+      tab.scrollIntoView = () => {};
+      tab.compareDocumentPosition = other => tabs.children.indexOf(tab) < tabs.children.indexOf(other) ? 4 : 2;
+      tabs.insertBefore(tab, null);
+    }
+    d.context.tabs = tabs;
+    d.context.card = card;
+    d.run('bindConversationOrder(tabs,card)');
+    return tabs;
+  }
+  const order = tabs => tabs.children.map(tab => tab.dataset.key).join('');
+  const tabs = mount('task', 'abc');
+  function drag(from, to) {
+    const link = {parentElement:tabs.children[from]};
+    const event = {dataTransfer:{},target:{closest:()=>tabs.children[to]},preventDefault(){}};
+    tabs.ondragstart({target:{closest:()=>link},dataTransfer:{clearData(){},setData(){}}});
+    tabs.ondragover(event);
+    tabs.ondrop(event);
+  }
+  drag(0,2);
+  assert.equal(order(tabs),'bca');
+  drag(1,0);
+  assert.equal(order(tabs),'cba');
+  assert.equal(order(mount('task','acd')),'cad');
+  assert.equal(order(mount('other','abc')),'abc');
+});
+
+test('retry stays beside the error label even when the saved error has no text', () => {
+  const d = dashboard();
+  for (const failure of [{isError:true}, {isError:true, error:'HTTP 402'}, {requestError:'offline', partial:'部分内容'}]) {
+    d.context.turn = {userInput:'问题', ...failure};
+    const html = d.run('chatTurnHTML(turn,false,true)');
+    assert.match(html, /class="chat-role">(?:执行失败|请求未完成)<button type="button" class="chat-retry"/);
+    assert.equal(html.match(/class="chat-retry"/g).length, 1);
+  }
+});
+
+test('stop targets the active dashboard turn once and leaves the draft intact', async () => {
+  const calls = [];
+  const d = dashboard((path, options) => {
+    calls.push([path,JSON.parse(options.body)]);
+    return {};
+  });
+  d.run('state.detail={chatId:"one",card:{id:"task",source:"dashboard"},chatEnabled:true,turnsList:[]}; paintDetail(false)');
+  const stop = d.app.querySelector('#chat-stop');
+  const send = d.app.querySelector('#chat-send');
+  const input = d.app.querySelector('#chat-input');
+  assert.equal(stop.hidden,true);
+  input.value = '保留草稿';
+  input.oninput();
+  d.run('state.detail.live={state:"running",current:{userUuid:"u",run_id:"r",interruptible:true}};paintDetail(true)');
+  assert.equal(stop.hidden,false);
+  assert.equal(send.hidden,true);
+  await Promise.all([stop.onclick(),stop.onclick()]);
+  assert.equal(stop.disabled,true);
+  assert.deepEqual(calls,[['/api/sessions/one/interrupt',{cardId:'task',userUuid:'u',runId:'r'}]]);
+  d.run('state.detail.live=null;paintDetail(true)');
+  assert.equal(stop.hidden,true);
+  assert.equal(send.hidden,false);
+  assert.equal(input.value,'保留草稿');
+});
+
+test('cancelled chat shows the streamed text and a stopped label',async () => {
+  const d = dashboard(()=>({}));
+  d.run('state.detail={chatId:"one",chatEnabled:true,turnsList:[]};paintDetail(false)');
+  d.context.play = async (_, preview) => {
+    preview([{id:'a',text:'已生成的部分'}]);
+    return {isError:true,stopReason:'cancelled',turnId:'s/r'};
+  };
+  d.run('readChatReply=play');
+  d.app.querySelector('#chat-input').value = '请继续';
+  await d.app.querySelector('#chat-form').onsubmit({preventDefault(){}});
+  const html = d.app.querySelector('#chat-log').innerHTML;
+  assert.match(html,/已停止/);
+  assert.match(html,/已生成的部分/);
+  assert.doesNotMatch(html,/执行失败/);
 });

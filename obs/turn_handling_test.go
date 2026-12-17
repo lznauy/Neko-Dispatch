@@ -65,3 +65,43 @@ func TestTurnHandlingPersistsAcrossReplayAndKeepsFailureMetrics(t *testing.T) {
 	put("failed", `{"handled":false}`, 204)
 	check(2)
 }
+
+func TestInterruptRequiresMatchingCard(t *testing.T) {
+	reg, err := cards.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+	card, err := reg.Create(t.Context(), "Task")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, live := newTestStore(t)
+	srv := NewServer(store, live, nil, "test", "", nil)
+	h := srv.Handler()
+	post := func(id string, status int) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "/api/sessions/"+card.Key+"/interrupt", strings.NewReader(`{"cardId":"`+id+`","userUuid":"u","runId":"r"}`))
+		req.Header.Set("Authorization", "Bearer test")
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != status {
+			t.Fatalf("%d %s", w.Code, w.Body.String())
+		}
+	}
+	post(card.ID, 403)
+	calls := 0
+	srv.SetCards(reg, CardActions{Interrupt: func(ctx context.Context, key, user, run string) error {
+		calls++
+		if key != card.Key || user != "u" || run != "r" {
+			t.Fatal(key, user, run)
+		}
+		return nil
+	}})
+	post("other", 409)
+	post(card.ID, 204)
+	if calls != 1 {
+		t.Fatal(calls)
+	}
+}

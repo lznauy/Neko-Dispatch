@@ -719,3 +719,14 @@ func (r *Router) accept(messageID string) bool {
 	r.seen[messageID] = now
 	return true
 }
+
+// Interrupt never creates or resumes a process.
+func (r *Router) Interrupt(ctx context.Context, key, userID, runID string) error {
+	r.mu.Lock()
+	e := r.sessions[key]
+	r.mu.Unlock()
+	if e == nil {
+		return errors.New("当前轮次已变更或无法停止")
+	}
+	return e.sess.Interrupt(ctx, userID, runID)
+}

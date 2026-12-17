@@ -7,10 +7,10 @@ import (
 	"io"
 	"io/fs"
 	"mime"
+	"nekodispatch/session"
 	"net/http"
 	"strings"
 	"time"
-	"nekodispatch/session"
 )
 
 func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +80,7 @@ func (s *Server) handleMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"reply": rec.ResultText, "isError": rec.IsError, "turnId": rec.ID, "finishedAt": rec.FinishedAt})
+	writeJSON(w, http.StatusOK, map[string]any{"reply": rec.ResultText, "isError": rec.IsError, "stopReason": rec.StopReason, "turnId": rec.ID, "finishedAt": rec.FinishedAt})
 }
 
 // JSON remains the default for older clients. Streaming requests use one JSON
@@ -119,7 +119,7 @@ func (s *Server) replyToChat(w http.ResponseWriter, r *http.Request, ask func(se
 		}
 		return
 	}
-	result := map[string]any{"reply": rec.ResultText, "isError": rec.IsError, "turnId": rec.ID, "finishedAt": rec.FinishedAt}
+	result := map[string]any{"reply": rec.ResultText, "isError": rec.IsError, "stopReason": rec.StopReason, "turnId": rec.ID, "finishedAt": rec.FinishedAt}
 	if rec.ID != "" && len(rec.Attachments) > 0 {
 		result["attachments"] = attachmentNames(rec.Attachments)
 	}
@@ -174,4 +174,33 @@ func readChatInput(w http.ResponseWriter, r *http.Request, in *chatInput) bool {
 		in.files = append(in.files, session.Attachment{Name: f.Filename, Open: func() (io.ReadCloser, error) { return f.Open() }})
 	}
 	return true
+}
+
+func (s *Server) handleInterrupt(w http.ResponseWriter, r *http.Request) {
+	if !writeAllowed(w, r, s.actions.Interrupt != nil && s.cards != nil && s.managementAccess()) {
+		return
+	}
+	var in struct {
+		CardID string `json:"cardId"`
+		UserID string `json:"userUuid"`
+		RunID  string `json:"runId"`
+	}
+	if !readInput(w, r, &in, 4096) {
+		return
+	}
+	key := r.PathValue("chatID")
+	if in.CardID == "" || in.UserID == "" || in.RunID == "" || !fs.ValidPath(key) || key == "." || strings.ContainsAny(key, `/\`) {
+		writeError(w, 400, "无效的轮次")
+		return
+	}
+	c, err := s.cards.Lookup(r.Context(), key)
+	if err != nil || c.ID != in.CardID || c.Deleting {
+		writeError(w, 409, "任务已变更，请刷新")
+		return
+	}
+	if err := s.actions.Interrupt(r.Context(), key, in.UserID, in.RunID); err != nil {
+		writeError(w, 409, err.Error())
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

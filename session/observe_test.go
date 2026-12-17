@@ -387,3 +387,38 @@ func TestFinalAnswerAfterToolFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestResultBeforeToolObservation(t *testing.T) {
+	for _, tc := range []struct {
+		subtype, stop string
+		wantFailed    bool
+	}{
+		{"success", "completed", false},
+		{"success", "", false},
+		{"", "completed", false},
+		{"", "", true},
+		{"error_during_execution", "completed", true},
+		{"success", "incomplete", true},
+	} {
+		t.Run(tc.subtype+"-"+tc.stop, func(t *testing.T) {
+			s := New(Options{}, nil)
+			s.stats.Send("u")
+			s.stats.Started("run", "model", "thinking")
+			reply := make(chan TurnRecord, 1)
+			s.replies = map[string]*replyDestination{"u": {result: reply}}
+			s.observe(&wireFrame{Type: "result", UserMessageUUID: "u", RunID: "run", IsError: true,
+				Subtype: tc.subtype, StopReason: tc.stop, Result: "最终结论"}, nil, nil)
+			select {
+			case rec := <-reply:
+				var observed observedRun
+				observed.Run.ToolErrors = 2
+				got := mergeObserved(rec, observed)
+				if rec.IsError != tc.wantFailed || got.IsError != tc.wantFailed || got.ToolErrors != 2 {
+					t.Fatalf("reply=%+v merged=%+v", rec, got)
+				}
+			default:
+				t.Fatal("missing chat reply")
+			}
+		})
+	}
+}

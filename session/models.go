@@ -31,38 +31,41 @@ func DiscoverModels(ctx context.Context, bin string) (ModelCatalog, error) {
 	return catalog, nil
 }
 
-type modelResponse struct {
+type controlResponse struct {
 	Body  json.RawMessage
 	Error string
 }
-type modelRejected string
+type controlRejected string
 
-func (e modelRejected) Error() string { return string(e) }
+func (e controlRejected) Error() string { return string(e) }
 
 // Correlate management calls independently of best-effort observation polling.
-func (s *Session) modelRequest(ctx context.Context, request map[string]string, result any) error {
+func (s *Session) controlRequest(ctx context.Context, request map[string]string, result any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	id := "model-" + uuid.NewString()
-	reply := make(chan modelResponse, 1)
-	s.modelMu.Lock()
-	s.modelReplies[id] = reply
-	s.modelMu.Unlock()
-	defer func() { s.modelMu.Lock(); delete(s.modelReplies, id); s.modelMu.Unlock() }()
+	id := "control-" + uuid.NewString()
+	reply := make(chan controlResponse, 1)
+	s.controlMu.Lock()
+	s.controlReplies[id] = reply
+	s.controlMu.Unlock()
+	defer func() { s.controlMu.Lock(); delete(s.controlReplies, id); s.controlMu.Unlock() }()
 	if err := s.send(map[string]any{"type": "control_request", "request_id": id, "request": request}); err != nil {
 		return err
 	}
 	select {
 	case r := <-reply:
 		if r.Error != "" {
-			return modelRejected(r.Error)
+			return controlRejected(r.Error)
+		}
+		if result == nil {
+			return nil
 		}
 		return json.Unmarshal(r.Body, result)
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-s.ctxDone:
-		return errors.New("模型控制连接已关闭")
+		return errors.New("控制连接已关闭")
 	}
 }
 
@@ -70,14 +73,14 @@ func (s *Session) setRuntimeModel(ctx context.Context, name string) error {
 	var selected struct {
 		Model string `json:"model"`
 	}
-	err := s.modelRequest(ctx, map[string]string{"subtype": "model.set", "model": name}, &selected)
+	err := s.controlRequest(ctx, map[string]string{"subtype": "model.set", "model": name}, &selected)
 	if err == nil && selected.Model == "" {
 		err = errors.New("NekoCode 未确认模型")
 	}
 	if err != nil {
 		// A lost acknowledgement leaves the peer's model unknown. Retire this
 		// generation before accepting another input; its successor uses the DB.
-		var rejected modelRejected
+		var rejected controlRejected
 		if !errors.As(err, &rejected) {
 			s.Close()
 		}

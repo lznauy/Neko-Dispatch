@@ -436,6 +436,9 @@ func readRunRecord(baseDir, sessionID, runID string) (session.TurnRecord, bool) 
 		case "run_done":
 			settled = true
 		case "run_aborted", "run_failed":
+			if ev.Type == "run_aborted" {
+				rec.StopReason = "cancelled"
+			}
 			settled = true
 			rec.IsError = true
 			if ev.Type == "run_failed" {

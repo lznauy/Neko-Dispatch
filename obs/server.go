@@ -212,6 +212,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/sessions/{chatID}", s.handleSession)
 	mux.HandleFunc("GET /api/sessions/{chatID}/messages", s.handleTranscript)
 	mux.HandleFunc("POST /api/sessions/{chatID}/messages", s.handleMessage)
+	mux.HandleFunc("POST /api/sessions/{chatID}/interrupt", s.handleInterrupt)
 	mux.HandleFunc("GET /api/sessions/{chatID}/activities", s.handleActivities)
 	mux.HandleFunc("GET /api/turns", s.handleTurns)
 	mux.HandleFunc("GET /api/turns/{turnID}/attachments/{index}", s.handleTurnFile)

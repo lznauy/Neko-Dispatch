@@ -978,10 +978,83 @@ window.addEventListener('storage', event => {
   if (event.key?.startsWith('neko.seen.') && state.detail) paintDetail(true);
 });
 
+const conversationOrders = new Map();
+
+function bindConversationOrder(tabs, cardId) {
+  if (!tabs || tabs.orderBound) return;
+  tabs.orderBound = true;
+  // Apply the saved order only on mount. Live refreshes can then reuse the
+  // original HTML template without resetting focus or horizontal scrolling.
+  if (!conversationOrders.has(cardId)) {
+    let order;
+    try { order = JSON.parse(localStorage.getItem('neko.tabs.' + cardId)); } catch {}
+    conversationOrders.set(cardId, Array.isArray(order) ? order : []);
+  }
+  const byKey = new Map(Array.from(tabs.children, tab => [tab.dataset.key, tab]));
+  for (const key of [...conversationOrders.get(cardId)].reverse()) {
+    const tab = byKey.get(key);
+    if (tab && tab !== tabs.firstElementChild) tabs.insertBefore(tab, tabs.firstElementChild);
+  }
+  function movesRight(source, target) {
+    return source.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING;
+  }
+  function move(source, target) {
+    if (!target || source === target) return;
+    tabs.insertBefore(source, movesRight(source, target) ? target.nextElementSibling : target);
+    const order = Array.from(tabs.children, tab => tab.dataset.key);
+    conversationOrders.set(cardId, order);
+    try { localStorage.setItem('neko.tabs.' + cardId, JSON.stringify(order)); } catch {}
+    source.scrollIntoView({block:'nearest', inline:'nearest'});
+  }
+  let source, target;
+  function clear() {
+    source?.classList.remove('dragging');
+    target?.classList.remove('drop-before', 'drop-after');
+    source = target = null;
+  }
+  tabs.ondragstart = event => {
+    source = event.target.closest('a[draggable="true"]')?.parentElement;
+    if (!source) return;
+    event.dataTransfer.clearData();
+    event.dataTransfer.setData('application/x-neko-tab', source.dataset.key);
+    event.dataTransfer.effectAllowed = 'move';
+    source.classList.add('dragging');
+  };
+  tabs.ondragover = event => {
+    if (!source) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    const next = event.target.closest('.conversation-tab');
+    if (next === target) return;
+    target?.classList.remove('drop-before', 'drop-after');
+    target = next;
+    if (target && target !== source) {
+      target.classList.add(movesRight(source, target) ? 'drop-after' : 'drop-before');
+    }
+  };
+  tabs.ondrop = event => {
+    if (!source) return;
+    event.preventDefault();
+    move(source, event.target.closest('.conversation-tab'));
+    clear();
+  };
+  tabs.ondragend = clear;
+  tabs.onkeydown = event => {
+    if (!event.altKey || !event.shiftKey || !['ArrowLeft','ArrowRight'].includes(event.key)) return;
+    const tab = event.target.closest('a[draggable="true"]')?.parentElement;
+    if (!tab) return;
+    event.preventDefault();
+    move(tab, event.key === 'ArrowLeft' ? tab.previousElementSibling : tab.nextElementSibling);
+    event.target.focus();
+  };
+}
+
 function conversationNavigation(detail, live) {
   const manual = detail.card?.source === 'dashboard';
   if (!manual && !(detail.card?.source === 'external' && detail.conversations?.length > 1)) return '';
   const writable = manual && detail.cardManagement && !detail.card.deleting;
+  const sortable = manual && !detail.card.deleting && detail.conversations?.length > 1;
+  const hint = sortable ? ' · ' + uiText("拖动排序，或按 Alt + Shift + 左右方向键移动") : '';
   const tabs = (detail.conversations || []).map(c => {
     const active = c.key === detail.chatId;
     const title = conversationTitle(c);
@@ -1001,10 +1074,10 @@ function conversationNavigation(detail, live) {
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></button>
       </span>` : '';
     const unread = !active && (detail.conversationCompletions?.[c.key] || 0) > seenSequence(chatThreadKey(c.key, detail.card.id));
-    return `<span class="conversation-tab${unread ? ' unread' : ''}"><a href="#/session/${encodeURIComponent(c.key)}" title="${esc(title)}"
+    return `<span data-key="${esc(c.key)}" class="conversation-tab${unread ? ' unread' : ''}"><a ${sortable ? 'draggable="true" aria-keyshortcuts="Alt+Shift+ArrowLeft Alt+Shift+ArrowRight"' : ''} href="#/session/${encodeURIComponent(c.key)}" title="${esc(title + hint)}"
       ${active ? 'aria-current="page"' : ''}><span class="conversation-title">${esc(title)}</span>${unread ? `<span class="conversation-unread">${uiText("未读")}</span>` : ''}</a>${controls}</span>`;
   }).join('');
-  return `<nav class="conversation-nav" aria-label="${uiText("任务对话")}"><div class="conversation-tabs">${tabs}</div>
+  return `<nav class="conversation-nav" aria-label="${uiText("任务对话")}"><div class="conversation-tabs" ${sortable ? 'data-sortable' : ''}>${tabs}</div>
     ${writable ? `<button id="new-conversation" type="button"><span aria-hidden="true">＋</span> ${uiText("新建对话")}</button>` : ''}</nav>`;
 }
 
@@ -1103,6 +1176,7 @@ function paintDetail(liveOnly) {
     }
     if (d.chatEnabled && d.modelSelectionEnabled) updateModelPicker($('#detail-chat', app), d, live);
     if(d.roleSelectionEnabled && d.chatEnabled) updateRolePicker($('#detail-chat',app), d, live);
+    updateStopButton(app, d, cur);
     syncChatHistory(app.dataset.chat, d);
     const hint = $('#chat-hint', app);
     if (hint) hint.textContent = (live ? live.snapshotState : d.snapshotState) === 'missing'
@@ -1125,6 +1199,7 @@ function paintDetail(liveOnly) {
   }
   const cleanup = $('#cleanup-turns', app);
   if (cleanup) cleanup.onclick = () => previewHistoryCleanup(d, cleanup);
+  bindConversationOrder($('.conversation-tabs[data-sortable]', app), d.card?.id);
   const addDialog = $('#new-conversation', app);
   if (addDialog) addDialog.onclick = () => newConversation(d.card, addDialog);
   const renameThread = $('#rename-conversation', app);
@@ -1234,6 +1309,43 @@ function repaintChat(threadId) {
   if (log && app.dataset.chat === threadId) paintChatMessages($('#chat-send', app), log, chatThreads.get(threadId));
 }
 
+function updateStopButton(panel, detail, current) {
+  const stop = $('#chat-stop', panel);
+  if (!stop) return;
+  const send = $('#chat-send', panel);
+  const cardId = detail.card?.id;
+  const thread = chatThreads.get(chatThreadKey(detail.chatId, cardId));
+  const active = !!(cardId && current?.interruptible && current.userUuid && current.run_id);
+  stop.hidden = !active;
+  send.hidden = active;
+  if (!active) {
+    stop.onclick = null;
+    thread.stopping = null;
+    return;
+  }
+  const {userUuid, run_id:runId} = current;
+  const paint = () => {
+    stop.disabled = thread.stopping === userUuid;
+    $('#chat-stop-label', panel).textContent = stop.disabled ? uiText("停止中…") : uiText("停止");
+  };
+  paint();
+  stop.onclick = async () => {
+    if (thread.stopping === userUuid) return;
+    thread.stopping = userUuid;
+    paint();
+    try {
+      await mutateCard('/api/sessions/' + encodeURIComponent(detail.chatId) + '/interrupt', 'POST', {cardId,userUuid,runId});
+    } catch (error) {
+      if (thread.stopping !== userUuid) return;
+      thread.stopping = null;
+      if (state.detail?.chatId === detail.chatId) {
+        paintDetail(true);
+        window.alert(error.message);
+      }
+    }
+  };
+}
+
 function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelection) {
   const threadId = chatThreadKey(chatId, cardId);
   let thread = chatThreads.get(threadId);
@@ -1262,6 +1374,7 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
         ${cardId ? `<button type="button" id="attach-pick"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.4 11.6-9.2 9.2a6 6 0 0 1-8.5-8.5L13.6 2.4a4 4 0 0 1 5.7 5.7l-10 10a2 2 0 0 1-2.8-2.8l9.2-9.2"/></svg>${uiText("附件")}</button>
           <input id="attach-input" type="file" multiple hidden>` : ''}
         <span class="chat-hint" id="chat-hint"></span>
+        <button id="chat-stop" type="button" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><rect x="3" y="3" width="10" height="10" rx="1.5" fill="currentColor" stroke="none"/></svg><span id="chat-stop-label">${uiText("停止")}</span></button>
         <button id="chat-send" type="submit" title="${uiText("Enter 发送，Ctrl+Enter 或 ⌘+Enter 换行")}" aria-keyshortcuts="Enter">${uiText("发送")}<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
       </div>
     </form>` : ''}`;
@@ -1346,7 +1459,7 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
   }
   $('#chat-form', panel).onsubmit = event => {
     event.preventDefault();
-    return send(input.value.trim(), thread.files, false);
+    if (!button.hidden) return send(input.value.trim(), thread.files, false);
   };
   thread.retry = async turn => {
     if (thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel) return;
@@ -1425,7 +1538,10 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
       sent.attachments = data.attachments;
       sent.finishedAt = Date.parse(data.finishedAt) || sent.finishedAt;
       sent.isError = data.isError;
-      sent.assistantReply = data.reply || uiText("本轮已完成，没有文本回复。");
+      sent.stopReason = data.stopReason;
+      if (data.stopReason === 'cancelled') {
+        sent.assistantReply = previewText(thread) || data.reply;
+      } else sent.assistantReply = data.reply || uiText("本轮已完成，没有文本回复。");
     } catch (err) {
       sent.partial = previewText(thread);
       sent.requestError = err.message || uiText("请检查轮次记录。");
@@ -1730,6 +1846,7 @@ document.addEventListener('scroll', closeAttachmentPreview, true);
 // by this browser until the recording can supply the same messages.
 function hasRecordedReply(history, turn) {
   const saved = history.get(turn.id);
+  if (turn.stopReason === 'cancelled' && turn.assistantReply && !saved?.assistantReply) return false;
   return saved && (saved.userInput || !turn.userInput) &&
     (saved.assistantReply || saved.error || !turn.assistantReply) &&
     (saved.attachments?.length || !turn.attachments?.length);
@@ -1748,22 +1865,29 @@ function chatTimeHTML(turn) {
   return `<time datetime="${date.toISOString()}" title="${label} ${full}" aria-label="${label} ${full}">${display}</time>`;
 }
 
-function chatTurnHTML(turn, pending) {
+function chatTurnHTML(turn, pending, canRetry = false) {
+  const retry = canRetry ? `<button type="button" class="chat-retry" aria-label="${uiText("重试此消息")}">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 7a5.6 5.6 0 1 1 1.2 4.6M2.5 3v4h4"/></svg>${uiText("重试")}</button>` : '';
   const question = uploadedMessageHTML(turn.id, turn.userInput, turn.attachments) +
     (turn.attachments?.length ? '' : (turn.picked || []).map(name => `<div>${uiText("附件：")}${esc(name)}</div>`).join(''));
   const round = turn.number > 0 ? `<a class="chat-round" href="#/turn/${encodeURIComponent(turn.id)}" aria-label="${uiText("查看第 {n} 轮详情",{n:turn.number})}">${uiText("第 {n} 轮",{n:turn.number})}</a>` : '';
   const meta = [question ? `<span class="chat-author">${uiText("用户")}</span>` : '', chatTimeHTML(turn), round].filter(Boolean);
   const heading = meta.length ? `<div class="chat-meta">${meta.join('')}</div>` : '';
   const user = question ? `<div class="turnmsg user"><span class="chat-mark" aria-hidden="true">›</span><div class="turnmsg-v">${question}</div></div>` : '';
-  const response = (role, body, kind = 'assistant') => {
+  const response = (role, body, kind = 'assistant', action = '') => {
     const label = question && role === 'NekoCode' ? 'visually-hidden' : 'chat-role';
     return `<div class="turnmsg ${kind}"><span class="chat-mark" aria-hidden="true" title="${role}">${kind === 'error' ? '!' : '•'}</span>
-      <div class="chat-response"><span class="${label}">${role}</span>${body}</div></div>`;
+      <div class="chat-response"><span class="${label}">${role}${action}</span>${body}</div></div>`;
   };
   const reply = turn.assistantReply || turn.error;
-  const answer = reply ? response(turn.isError ? uiText("执行失败") : 'NekoCode', `<div class="turnmsg-v md">${renderMarkdown(reply)}</div>`, turn.isError ? 'error' : 'assistant') : '';
+  const stopped = turn.stopReason === 'cancelled';
+  if (stopped) {
+    const body = turn.assistantReply ? `<div class="turnmsg-v md">${renderMarkdown(turn.assistantReply)}</div>` : '';
+    return heading + user + response(uiText("已停止"), body, 'assistant', retry);
+  }
+  const answer = reply || (turn.isError && !turn.requestError) ? response(turn.isError ? uiText("执行失败") : 'NekoCode', `<div class="turnmsg-v md">${renderMarkdown(reply || '')}</div>`, turn.isError ? 'error' : 'assistant', turn.requestError ? '' : retry) : '';
   const failure = (turn.partial ? response(uiText("部分回复"), `<div class="turnmsg-v">${esc(turn.partial)}</div>`) : '') +
-    (turn.requestError ? response(uiText("请求未完成"), `<div class="turnmsg-v">${esc(turn.requestError)}</div>`, 'error') : '');
+    (turn.requestError ? response(uiText("请求未完成"), `<div class="turnmsg-v">${esc(turn.requestError)}</div>`, 'error', retry) : '');
   const preview = pending ? response('NekoCode', `<div id="chat-preview" aria-live="off" hidden><div class="turnmsg-v" id="chat-preview-text"></div></div><div id="chat-wait" role="status">${uiText("等待回复…")}</div>`) : '';
   return heading + (user + answer + failure + preview || `<p class="chat-log-status">${uiText("本轮没有录制对话内容。")}</p>`);
 }
@@ -1807,8 +1931,7 @@ function paintChatMessages(button, log, thread, initial = false) {
     const canRetry = button && (turn.isError || turn.requestError) &&
       (thread.retryInputs?.has(turn.id || turn.localKey) || (turn.id && turn.userInput && turn.attachments?.length) || (turn.userInput && !turn.attachments?.length && !turn.picked?.length));
     if (el.renderedTurn !== turn || local.has(turn)) {
-      paintHTML(el, chatTurnHTML(turn, thread.pending && turn === thread.local.at(-1)) +
-        (canRetry ? `<button type="button" class="card-action chat-retry">${uiText("重试此消息")}</button>` : ''));
+      paintHTML(el, chatTurnHTML(turn, thread.pending && turn === thread.local.at(-1), canRetry));
       el.renderedTurn = turn;
     }
     if (canRetry) {
