@@ -482,32 +482,33 @@ func (s *Store) conversationCompletions(ctx context.Context, conversations []car
 type SessionDetail struct {
 	ConversationCompletions map[string]int64 `json:"conversationCompletions,omitempty"`
 
-	WorkspacePath         string                    `json:"workspacePath,omitempty"`
-	ModelPreference       string                    `json:"modelPreference,omitempty"`
-	RoleModel             string                    `json:"roleModel,omitempty"`
-	RoleSelectionEnabled  bool                      `json:"roleSelectionEnabled,omitempty"`
-	ModelSelectionEnabled bool                      `json:"modelSelectionEnabled,omitempty"`
-	CardWriteHint         string                    `json:"cardWriteHint,omitempty"`
-	ExternalEnabled       bool                      `json:"externalEnabled,omitempty"`
-	PendingExecutions     int                       `json:"pendingExecutions,omitempty"`
-	Executions            []cards.ExecutionResult   `json:"executions,omitempty"`
-	Conversations         []cards.Conversation      `json:"conversations,omitempty"`
-	Card                  *cards.Card               `json:"card,omitempty"`
-	CardManagement        bool                      `json:"cardManagement,omitempty"`
-	ChatEnabled           bool                      `json:"chatEnabled"`
-	SnapshotState         session.SnapshotFileState `json:"snapshotState,omitempty"`
-	ChatID                string                    `json:"chatId"`
-	SessionID             string                    `json:"sessionId,omitempty"`
-	Model                 string                    `json:"model,omitempty"`
-	CreatedAt             time.Time                 `json:"createdAt,omitempty"`
-	LastSeen              time.Time                 `json:"lastSeen,omitempty"`
-	Turns                 int                       `json:"turns"`
-	Failed                int                       `json:"failed"`
-	TokensIn              int                       `json:"tokensIn"`
-	TokensOut             int                       `json:"tokensOut"`
-	Live                  *session.Snapshot         `json:"live,omitempty"`
-	TurnTotal             int                       `json:"turnTotal"`
-	TurnsList             []TurnView                `json:"turnsList"`
+	WorkspacePath             string                    `json:"workspacePath,omitempty"`
+	ModelPreference           string                    `json:"modelPreference,omitempty"`
+	ReasoningEffortPreference string                    `json:"reasoningEffortPreference,omitempty"`
+	RoleModel                 string                    `json:"roleModel,omitempty"`
+	RoleSelectionEnabled      bool                      `json:"roleSelectionEnabled,omitempty"`
+	ModelSelectionEnabled     bool                      `json:"modelSelectionEnabled,omitempty"`
+	CardWriteHint             string                    `json:"cardWriteHint,omitempty"`
+	ExternalEnabled           bool                      `json:"externalEnabled,omitempty"`
+	PendingExecutions         int                       `json:"pendingExecutions,omitempty"`
+	Executions                []cards.ExecutionResult   `json:"executions,omitempty"`
+	Conversations             []cards.Conversation      `json:"conversations,omitempty"`
+	Card                      *cards.Card               `json:"card,omitempty"`
+	CardManagement            bool                      `json:"cardManagement,omitempty"`
+	ChatEnabled               bool                      `json:"chatEnabled"`
+	SnapshotState             session.SnapshotFileState `json:"snapshotState,omitempty"`
+	ChatID                    string                    `json:"chatId"`
+	SessionID                 string                    `json:"sessionId,omitempty"`
+	Model                     string                    `json:"model,omitempty"`
+	CreatedAt                 time.Time                 `json:"createdAt,omitempty"`
+	LastSeen                  time.Time                 `json:"lastSeen,omitempty"`
+	Turns                     int                       `json:"turns"`
+	Failed                    int                       `json:"failed"`
+	TokensIn                  int                       `json:"tokensIn"`
+	TokensOut                 int                       `json:"tokensOut"`
+	Live                      *session.Snapshot         `json:"live,omitempty"`
+	TurnTotal                 int                       `json:"turnTotal"`
+	TurnsList                 []TurnView                `json:"turnsList"`
 }
 
 func max(a, b int) int {

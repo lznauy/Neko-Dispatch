@@ -177,6 +177,7 @@ func Run() {
 				log.Printf("关闭统计库: %v", err)
 			}
 		}()
+		store.SetAttachmentRoot(filepath.Join(dataDir(), "attachments"))
 		// 统计库是派生数据：删掉后从 NekoCode 的记录重放，历史轮次即可恢复。
 		syncTurns(ctx, store, rt, cfg.resync)
 		store.Prune(90)
@@ -206,7 +207,9 @@ func Run() {
 			actions.Interrupt = rt.Interrupt
 			actions.Models = rt.Models
 			actions.SetRole = rt.ChangeRole
-			actions.SetModel = func(req context.Context, key, id, name string) error { return rt.ChangeModel(ctx, req, key, id, name) }
+			actions.SetModel = func(req context.Context, key, id string, model, effort *string) (cards.ConversationModel, error) {
+				return rt.ChangeModelSelection(ctx, req, key, id, model, effort)
+			}
 			actions.CanBindWorkspace = rt.CanBindWorkspace
 			actions.BindWorkspace = rt.BindWorkspace
 			actions.Delete = rt.DeleteCard

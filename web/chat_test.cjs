@@ -360,14 +360,16 @@ test('conversation tabs track unseen completions independently across reloads', 
 
 test('recorded image uploads offer a preview on demand and keep user-authored markers', () => {
   const d = dashboard();
-  d.context.turn = {id:'s/r', userInput:'解释 [Image #1]\n\n图片 1：image.png\n文件："attachments-123/02-notes.txt"\n\n[Image #1]', attachments:['image.png','notes.txt']};
-  const html = d.run('chatTurnHTML(turn,false)');
-  assert.doesNotMatch(html, /<img|\?preview=1/);
-  assert.match(html, /href="\/api\/turns\/s%2Fr\/attachments\/0" data-image-preview/);
-  assert.doesNotMatch(html, /attachments\/1" data-image-preview/);
-  assert.equal(html.match(/\[Image #1\]/g).length,1);
-  assert.doesNotMatch(html, /图片 1：|attachments\/1\?preview/);
-  assert.match(html,/download="image.png"/);
+  for (const fileRef of ['attachments-123/02-notes.txt', '/home/user/.nekodispatch/attachments/s/attachments-123/02-notes.txt']) {
+    d.context.turn = {id:'s/r', userInput:`解释 [Image #1]\n\n图片 1：image.png\n文件："${fileRef}"\n\n[Image #1]`, attachments:['image.png','notes.txt']};
+    const html = d.run('chatTurnHTML(turn,false)');
+    assert.doesNotMatch(html, /<img|\?preview=1/);
+    assert.match(html, /href="\/api\/turns\/s%2Fr\/attachments\/0" data-image-preview/);
+    assert.doesNotMatch(html, /attachments\/1" data-image-preview/);
+    assert.equal(html.match(/\[Image #1\]/g).length,1);
+    assert.doesNotMatch(html, /图片 1：|文件：|attachments\/1\?preview/);
+    assert.match(html,/download="image.png"/);
+  }
 });
 
 test('retrying a recorded upload restores the original file and omits recording markers', async () => {
@@ -485,4 +487,64 @@ test('cancelled chat shows the streamed text and a stopped label',async () => {
   assert.match(html,/已停止/);
   assert.match(html,/已生成的部分/);
   assert.doesNotMatch(html,/执行失败/);
+});
+
+test('reasoning effort picker tracks model capabilities and resets when switching models', async () => {
+  const requests = [];
+  const d = dashboard((path, options) => {
+    if (path === '/api/models') {
+      return {
+        active: 'openai/main',
+        models: [
+          {name:'openai/main', model:'gpt-5', reasoning_effort:'medium', reasoning_efforts:['low','medium','high']},
+          {name:'openai/fast', model:'gpt-4o-mini'},
+        ],
+      };
+    }
+    const body = JSON.parse(options.body);
+    requests.push([path, options.method, body]);
+    if (body.model !== undefined) return {modelPreference: body.model, reasoningEffortPreference: ''};
+    return {modelPreference: d.run('state.detail.modelPreference || ""'), reasoningEffortPreference: body.reasoningEffort};
+  });
+  d.app.innerHTML = ['chat-model','model-current','model-default','model-status','chat-effort-field','chat-effort','effort-current','effort-default','effort-status','chat-send']
+    .map(id => '<span id="'+id+'"></span>').join('');
+  const panel = d.app;
+  const field = panel.querySelector('#chat-effort-field');
+  const effort = panel.querySelector('#chat-effort');
+  const model = panel.querySelector('#chat-model');
+  model.parentElement = {};
+  effort.parentElement = {};
+  panel.querySelector('#model-status').classList = {toggle(){}};
+  d.context.panel = panel;
+  d.run('state.detail={chatId:"one",card:{id:"task",key:"one",source:"dashboard"},chatEnabled:true,modelSelectionEnabled:true,turnsList:[]}; chatThreads.set("task/one",{}); paintDetail=()=>updateModelPicker(panel,state.detail); mountModelPicker(panel,state.detail)');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(field.hidden, false);
+  assert.equal(panel.querySelector('#effort-current').textContent, '中');
+  assert.equal(panel.querySelector('#effort-default').hidden, false);
+  assert.match(effort.innerHTML, /value="auto"/);
+  assert.match(effort.innerHTML, /value="high"/);
+  effort.value = 'high';
+  await effort.onchange();
+  assert.equal(panel.querySelector('#effort-current').textContent, '高');
+  assert.equal(panel.querySelector('#effort-default').hidden, true);
+  model.value = 'openai/fast';
+  await model.onchange();
+  assert.equal(field.hidden, true);
+  assert.equal(d.run('state.detail.reasoningEffortPreference'), '');
+  assert.deepEqual(requests, [
+    ['/api/sessions/one/model', 'PUT', {cardId:'task', reasoningEffort:'high'}],
+    ['/api/sessions/one/model', 'PUT', {cardId:'task', model:'openai/fast'}],
+  ]);
+  // Explicit "auto" as model default must not render a duplicate auto option, and a live role-pinned model wins over catalog.active.
+  panel.catalog = {
+    active: 'openai/fast',
+    models: [
+      {name:'openai/fast', model:'gpt-4o-mini'},
+      {name:'openai/auto', model:'gpt-5', reasoning_effort:'auto', reasoning_efforts:['low','high']},
+    ],
+  };
+  d.run('state.detail.modelPreference=""; updateModelPicker(panel, state.detail, {model:"gpt-5"})');
+  assert.equal(field.hidden, false);
+  assert.equal(panel.querySelector('#effort-current').textContent, '自动');
+  assert.doesNotMatch(effort.innerHTML, /value="auto"/);
 });

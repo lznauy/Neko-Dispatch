@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 )
 
@@ -62,6 +63,160 @@ func attachmentNames(files []session.StoredAttachment) []string {
 		names[i] = f.Name
 	}
 	return names
+}
+
+func (s *Store) scanManagedAttachmentBatches(rows *sql.Rows) (map[string]bool, error) {
+	batches := map[string]bool{}
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return nil, err
+		}
+		var files []session.StoredAttachment
+		if json.Unmarshal([]byte(data), &files) != nil {
+			continue
+		}
+		for _, f := range files {
+			rel, err := filepath.Rel(s.attachmentRoot, filepath.Dir(f.Path))
+			if err != nil || !filepath.IsLocal(rel) {
+				continue
+			}
+			slashRel := filepath.ToSlash(rel)
+			parts := strings.Split(slashRel, "/")
+			if len(parts) == 2 && strings.HasPrefix(parts[1], "attachments-") {
+				batches[slashRel] = true
+			}
+		}
+	}
+	return batches, rows.Err()
+}
+
+func (s *Store) collectExpiredAttachmentBatches(cutoff int64) []string {
+	if s.attachmentRoot == "" {
+		return nil
+	}
+	rows, err := s.db.Query(`SELECT manifest FROM turn_files WHERE finished_at < ?`, cutoff)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	seen, err := s.scanManagedAttachmentBatches(rows)
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for rel := range seen {
+		out = append(out, filepath.FromSlash(rel))
+	}
+	return out
+}
+
+func (s *Store) removeAttachmentBatches(batches []string) {
+	if s.attachmentRoot == "" {
+		return
+	}
+	root, err := os.OpenRoot(s.attachmentRoot)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	for _, rel := range batches {
+		info, err := root.Lstat(rel)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		_ = root.RemoveAll(rel)
+	}
+}
+
+func (s *Store) referencedAttachmentBatches() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT manifest FROM turn_files`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return s.scanManagedAttachmentBatches(rows)
+}
+
+// pruneAttachmentFiles removes expired IM images under <attachmentRoot>/<route>/images/
+// and unreferenced orphan <attachmentRoot>/<route>/attachments-* directories older than cutoff.
+func (s *Store) pruneAttachmentFiles(cutoffMillis int64) {
+	if s.attachmentRoot == "" {
+		return
+	}
+	referenced, refErr := s.referencedAttachmentBatches()
+	root, err := os.OpenRoot(s.attachmentRoot)
+	if err != nil {
+		return
+	}
+	defer root.Close()
+	rootFile, err := root.Open(".")
+	if err != nil {
+		return
+	}
+	routes, readErr := rootFile.ReadDir(-1)
+	rootFile.Close()
+	if readErr != nil {
+		return
+	}
+	for _, route := range routes {
+		routeInfo, err := root.Lstat(route.Name())
+		if err != nil || !routeInfo.IsDir() {
+			continue
+		}
+		routeRoot, err := root.OpenRoot(route.Name())
+		if err != nil {
+			continue
+		}
+		routeFile, err := routeRoot.Open(".")
+		if err != nil {
+			routeRoot.Close()
+			continue
+		}
+		entries, err := routeFile.ReadDir(-1)
+		routeFile.Close()
+		if err != nil {
+			routeRoot.Close()
+			continue
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			info, err := routeRoot.Lstat(name)
+			if err != nil || !info.IsDir() {
+				continue
+			}
+			if name == "images" {
+				imgRoot, err := routeRoot.OpenRoot(name)
+				if err != nil {
+					continue
+				}
+				if dirFile, err := imgRoot.Open("."); err == nil {
+					imgEntries, imgReadErr := dirFile.ReadDir(-1)
+					dirFile.Close()
+					if imgReadErr == nil {
+						for _, img := range imgEntries {
+							fi, err := imgRoot.Lstat(img.Name())
+							if err != nil || !fi.Mode().IsRegular() {
+								continue
+							}
+							if fi.ModTime().UnixMilli() < cutoffMillis {
+								_ = imgRoot.Remove(img.Name())
+							}
+						}
+					}
+				}
+				imgRoot.Close()
+				continue
+			}
+			if refErr == nil && strings.HasPrefix(name, "attachments-") {
+				rel := route.Name() + "/" + name
+				if !referenced[rel] && info.ModTime().UnixMilli() < cutoffMillis {
+					_ = routeRoot.RemoveAll(name)
+				}
+			}
+		}
+		routeRoot.Close()
+	}
 }
 
 func (s *Server) handleTurnFile(w http.ResponseWriter, r *http.Request) {

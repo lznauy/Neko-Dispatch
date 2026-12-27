@@ -32,7 +32,17 @@ func TestDispatchImageVariantsReachHeadless(t *testing.T) {
 			defer downloads.Close()
 			root := t.TempDir()
 			bin := filepath.Join(root, "fake-nekocode")
-			if err := os.WriteFile(bin, []byte("#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> received.ndjson; done\n"), 0700); err != nil {
+			if err := os.WriteFile(bin, []byte(`#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+      printf '{"type":"control_response","request_id":"%s","ok":true,"result":{"protocol_version":"nekocode-headless/3","session_id":"s-img","model":{"provider":"openai","model":"test"},"methods":[]}}\n' "$id"
+      continue ;;
+  esac
+  printf '%s\n' "$line" >> received.ndjson
+done
+`), 0700); err != nil {
 				t.Fatal(err)
 			}
 			r := New(Options{BotNames: testMentionNames, Session: session.Options{Bin: bin}, WorkDirBase: filepath.Join(root, "work"), DataDir: filepath.Join(root, "data")}, nil)
@@ -79,22 +89,20 @@ func TestDispatchImageVariantsReachHeadless(t *testing.T) {
 			}
 			var frame struct {
 				Type    string `json:"type"`
-				UUID    string `json:"uuid"`
-				Message struct {
-					Content []struct {
-						Type string `json:"type"`
-						Text string `json:"text"`
-						Path string `json:"path"`
-					} `json:"content"`
-				} `json:"message"`
+				ID      string `json:"id"`
+				Content []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+					Path string `json:"path"`
+				} `json:"content"`
 			}
 			if err := json.Unmarshal(raw, &frame); err != nil {
 				t.Fatalf("headless did not receive image blocks: %q err=%v", raw, err)
 			}
-			if frame.Type != "user" || frame.UUID != msg.ID {
+			if frame.Type != "user" || frame.ID != msg.ID {
 				t.Fatalf("wrong frame identity: %+v", frame)
 			}
-			blocks := frame.Message.Content
+			blocks := frame.Content
 			if wantCaption != "" {
 				if len(blocks) == 0 || blocks[0].Type != "text" || blocks[0].Text != wantCaption {
 					t.Fatalf("caption lost: %+v", blocks)
@@ -106,15 +114,23 @@ func TestDispatchImageVariantsReachHeadless(t *testing.T) {
 				t.Fatalf("image count=%d want=%d", len(blocks), wantImages)
 			}
 			seen := map[string]bool{}
+			attDir := filepath.Join(root, "data", "attachments", msg.ChatID)
 			for i, block := range blocks {
-				if block.Type != "image" || filepath.IsAbs(block.Path) || seen[block.Path] {
+				if block.Type != "image" || !filepath.IsAbs(block.Path) || seen[block.Path] {
 					t.Fatalf("invalid/overwritten attachment: %+v", block)
 				}
+				rel, err := filepath.Rel(attDir, block.Path)
+				if err != nil || !filepath.IsLocal(rel) {
+					t.Fatalf("image path %q outside attachment dir %q", block.Path, attDir)
+				}
 				seen[block.Path] = true
-				data, err := os.ReadFile(filepath.Join(workspace, block.Path))
+				data, err := os.ReadFile(block.Path)
 				if err != nil || !bytes.Equal(data, originals[i]) {
 					t.Fatalf("image %d lost its content/key: %q err=%v", i, data, err)
 				}
+			}
+			if _, err := os.Stat(filepath.Join(workspace, "images")); !os.IsNotExist(err) {
+				t.Fatalf("workspace should not contain images dir: %v", err)
 			}
 		})
 	}

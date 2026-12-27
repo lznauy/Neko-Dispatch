@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -40,23 +41,27 @@ if "--resume" in sys.argv:
 for line in sys.stdin:
     msg=json.loads(line)
     if msg["type"]=="control_request":
-        if msg["request"]["subtype"]=="model.set":
-            emit({"type":"control_response","response":{"request_id":msg["request_id"],"subtype":"success","response":{"model":"alt"}}})
-        if msg["request"]["subtype"]=="session.delete":
-            target=msg["request"]["session_id"]
+        method=msg.get("method","")
+        params=msg.get("params") or {}
+        if method=="initialize":
+            emit({"type":"control_response","request_id":msg["request_id"],"ok":True,"result":{"protocol_version":"nekocode-headless/3","session_id":sid,"model":{"provider":"openai","model":"default"},"methods":["model.set","session.delete"]}})
+        if method=="model.set":
+            emit({"type":"control_response","request_id":msg["request_id"],"ok":True,"result":{"provider":"openai","model":"alt"}})
+        if method=="session.delete":
+            target=params["session_id"]
             if os.path.exists(os.path.join(root,"fail")):
-                emit({"type":"control_response","response":{"request_id":"delete","subtype":"error","error":"busy"}})
+                emit({"type":"control_response","request_id":msg["request_id"],"ok":False,"error":"busy"})
             else:
                 path=os.path.join(root,target)
                 if os.path.isdir(path): shutil.rmtree(path)
-                emit({"type":"control_response","response":{"request_id":"delete","subtype":"success","response":{"deleted":target}}})
+                emit({"type":"control_response","request_id":msg["request_id"],"ok":True,"result":{"deleted":target}})
         continue
-    with open(os.path.join(root,"inputs"),"a") as f: f.write(json.dumps([sid,msg["uuid"],os.getcwd()])+"\n")
-    with open(os.path.join(root,"role-inputs"),"a") as f: f.write(json.dumps([role,os.getcwd(),msg["message"]["content"]])+"\n")
+    with open(os.path.join(root,"inputs"),"a") as f: f.write(json.dumps([sid,msg["id"],os.getcwd()])+"\n")
+    with open(os.path.join(root,"role-inputs"),"a") as f: f.write(json.dumps([role,os.getcwd(),msg["content"]])+"\n")
     os.makedirs(os.path.join(root,sid),exist_ok=True)
     with open(os.path.join(root,sid,"session.json"),"w") as f: f.write("{}")
-    emit({"type":"system","subtype":"init","session_id":sid,"run_id":"r"+msg["uuid"],"user_message_uuid":msg["uuid"]})
-    emit({"type":"result","session_id":sid,"run_id":"r"+msg["uuid"],"user_message_uuid":msg["uuid"],"result":"answer"})
+    emit({"type":"system","subtype":"init","protocol_version":"nekocode-headless/3","session_id":sid,"run_id":"r"+msg["id"],"input_id":msg["id"],"model":{"provider":"openai","model":"default"}})
+    emit({"type":"result","session_id":sid,"run_id":"r"+msg["id"],"input_id":msg["id"],"ok":True,"stop_reason":"completed","result":"answer"})
 `
 	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
@@ -438,5 +443,91 @@ func TestManualConversationRoleOnFirstTurnAndResume(t *testing.T) {
 	threads, err := reg.Conversations(ctx, task)
 	if err != nil || len(threads) != 2 || threads[0].RoleID != "" || threads[1].RoleID != custom.ID || threads[1].RoleName != "Editor" {
 		t.Fatal(threads, err)
+	}
+}
+
+func TestDeleteConversationAndCardRemovesAttachmentDir(t *testing.T) {
+	ctx := t.Context()
+	data := t.TempDir()
+	projectDir := t.TempDir()
+	root, bin := newCardTestPeer(t)
+	reg, err := cards.Open(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reg.Close()
+	live := obs.NewLive()
+	store, err := obs.OpenStore(ctx, data, live)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	r := New(Options{Cards: reg, DataDir: data, NekocodeSessionsDir: root, Session: session.Options{Bin: bin}}, nil)
+	defer r.Close()
+	r.SetObservability(store, live)
+
+	w, err := reg.RegisterWorkspace(ctx, "项目", projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := reg.CreateInWorkspace(ctx, "带附件的任务", w.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra, err := reg.NewConversation(ctx, card.Key, card.ID, "第二段对话")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upload := func(key string) string {
+		t.Helper()
+		rec, err := r.Submit(ctx, ctx, Submission{
+			Source: cards.Dashboard, Key: key, CardID: card.ID, Text: "请分析",
+			Attachments: []session.Attachment{{Name: "note.txt", Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("body")), nil }}},
+		})
+		if err != nil || len(rec.Attachments) != 1 {
+			t.Fatalf("submit %s: rec=%+v err=%v", key, rec, err)
+		}
+		if err := store.Flush(ctx); err != nil {
+			t.Fatal(err)
+		}
+		sid, err := r.BoundSession(key)
+		if err != nil || sid == "" {
+			t.Fatalf("bound session for %s: %q %v", key, sid, err)
+		}
+		return sid
+	}
+	mainSID := upload(card.Key)
+	extraSID := upload(extra.Key)
+
+	// Workspace must remain completely clean.
+	if entries, err := os.ReadDir(projectDir); err != nil || len(entries) != 0 {
+		t.Fatalf("project workspace polluted: entries=%v err=%v", entries, err)
+	}
+	mainAtt := filepath.Join(data, "attachments", card.Key)
+	extraAtt := filepath.Join(data, "attachments", extra.Key)
+	if _, err := os.Stat(mainAtt); err != nil {
+		t.Fatalf("missing main attachment dir: %v", err)
+	}
+	if _, err := os.Stat(extraAtt); err != nil {
+		t.Fatalf("missing extra attachment dir: %v", err)
+	}
+
+	// Deleting one conversation removes only its own attachment directory.
+	if err := r.DeleteConversation(ctx, extra.Key, card.ID, extraSID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(extraAtt); !os.IsNotExist(err) {
+		t.Fatalf("deleted conversation attachment dir still exists: %v", err)
+	}
+	if _, err := os.Stat(mainAtt); err != nil {
+		t.Fatalf("surviving conversation attachment dir was removed: %v", err)
+	}
+
+	// Deleting the card removes the remaining conversation's attachment directory.
+	if err := r.DeleteCard(ctx, card.Key, card.ID, mainSID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(mainAtt); !os.IsNotExist(err) {
+		t.Fatalf("deleted card attachment dir still exists: %v", err)
 	}
 }

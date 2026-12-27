@@ -79,8 +79,14 @@ sid="worker-$$"
 mode=new
 if [ "$2" = "--resume" ]; then sid="$3"; mode=resumed; printf '{"type":"system","subtype":"session_bound","session_id":"%s"}\n' "$sid"; fi
 while IFS= read -r frame; do
-  printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$sid"
-  printf '{"type":"result","session_id":"%s","result":"%s:%s"}\n' "$sid" "$mode" "$PWD"
+  case "$frame" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$frame" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+      printf '{"type":"control_response","request_id":"%s","ok":true,"result":{"protocol_version":"nekocode-headless/3","session_id":"%s","model":{"provider":"openai","model":"test"},"methods":[]}}\n' "$id" "$sid"
+      continue ;;
+  esac
+  printf '{"type":"system","subtype":"init","protocol_version":"nekocode-headless/3","session_id":"%s","model":{"provider":"openai","model":"test"}}\n' "$sid"
+  printf '{"type":"result","session_id":"%s","ok":true,"stop_reason":"completed","result":"%s:%s"}\n' "$sid" "$mode" "$PWD"
 done
 `), 0700); err != nil {
 		t.Fatal(err)

@@ -21,14 +21,12 @@ func TestDashboardAttachmentPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	var f struct {
-		Message struct {
-			Content []struct{ Type, Text, Path string }
-		}
+		Content []struct{ Type, Text, Path string }
 	}
 	if err := json.NewDecoder(pipe).Decode(&f); err != nil {
 		t.Fatal(err)
 	}
-	blocks := f.Message.Content
+	blocks := f.Content
 	if len(blocks) != 2 || blocks[1].Type != "image" || !strings.Contains(blocks[0].Text, "图片 1：图") {
 		t.Fatal(blocks)
 	}
@@ -49,6 +47,49 @@ func TestDashboardAttachmentPaths(t *testing.T) {
 	entries, err := os.ReadDir(s.opts.Dir)
 	if err != nil || len(entries) != 1 {
 		t.Fatal("partial batch left behind", entries, err)
+	}
+}
+
+func TestDashboardAttachmentsUseAttachmentDirWithoutPollutingWorkspace(t *testing.T) {
+	s, pipe := newBufferedPipeSession(t)
+	s.opts.Dir = t.TempDir()
+	s.opts.AttachmentDir = filepath.Join(t.TempDir(), "attachments", "dialog-1")
+	attachment := func(name, data string) Attachment {
+		return Attachment{Name: name, Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(data)), nil }}
+	}
+	files := []Attachment{attachment("notes.txt", "原文"), attachment("shot.gif", "GIF89a")}
+	if err := s.submitQuestion("id-att", "请检查", files, &replyDestination{}); err != nil {
+		t.Fatal(err)
+	}
+	var f struct {
+		Content []struct{ Type, Text, Path string }
+	}
+	if err := json.NewDecoder(pipe).Decode(&f); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Content) != 2 || f.Content[1].Type != "image" {
+		t.Fatalf("unexpected content blocks: %+v", f.Content)
+	}
+	if !filepath.IsAbs(f.Content[1].Path) {
+		t.Fatalf("expected absolute image path inside AttachmentDir, got %q", f.Content[1].Path)
+	}
+	relImg, err := filepath.Rel(s.opts.AttachmentDir, f.Content[1].Path)
+	if err != nil || !filepath.IsLocal(relImg) {
+		t.Fatalf("image path %q escaped AttachmentDir %q", f.Content[1].Path, s.opts.AttachmentDir)
+	}
+	batchDir := filepath.Dir(f.Content[1].Path)
+	wantNote := filepath.ToSlash(filepath.Join(batchDir, "01-notes.txt"))
+	if !strings.Contains(f.Content[0].Text, `文件："`+wantNote+`"`) {
+		t.Fatalf("text missing absolute file reference %q: %q", wantNote, f.Content[0].Text)
+	}
+	if entries, err := os.ReadDir(s.opts.Dir); err != nil || len(entries) != 0 {
+		t.Fatalf("workspace was polluted by attachments: entries=%v err=%v", entries, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(batchDir, "01-notes.txt")); err != nil || string(got) != "原文" {
+		t.Fatalf("stored note mismatch: %q err=%v", got, err)
+	}
+	if got, err := os.ReadFile(f.Content[1].Path); err != nil || string(got) != "GIF89a" {
+		t.Fatalf("stored image mismatch: %q err=%v", got, err)
 	}
 }
 

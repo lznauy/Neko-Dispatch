@@ -85,9 +85,10 @@ CREATE TABLE IF NOT EXISTS meta (
 // Store persists turns and lifecycle events. All writes go through one
 // goroutine so neither the session read loop nor HTTP handlers block on disk.
 type Store struct {
-	db     *sql.DB
-	writes chan writeOp
-	done   chan struct{}
+	db             *sql.DB
+	writes         chan writeOp
+	done           chan struct{}
+	attachmentRoot string
 
 	// Live is the in-memory registry of session snapshots. It is optional:
 	// when nil, queries only see persisted data.
@@ -154,7 +155,12 @@ func OpenStore(ctx context.Context, dir string, live *Live) (*Store, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("trim events: %w", err)
 	}
-	s := &Store{db: db, writes: make(chan writeOp, 512), done: make(chan struct{}), Live: live}
+	absDir, _ := filepath.Abs(dir)
+	var attachRoot string
+	if absDir != "" {
+		attachRoot = filepath.Join(absDir, "attachments")
+	}
+	s := &Store{db: db, writes: make(chan writeOp, 512), done: make(chan struct{}), attachmentRoot: attachRoot, Live: live}
 	go s.loop(ctx)
 	return s, nil
 }
@@ -377,6 +383,17 @@ func (s *Store) UpsertSession(chatID, sessionID, model string) {
 	}})
 }
 
+// SetAttachmentRoot configures the managed attachment root pruned alongside expired turn_files rows.
+func (s *Store) SetAttachmentRoot(dir string) {
+	if dir == "" {
+		s.attachmentRoot = ""
+		return
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		s.attachmentRoot = abs
+	}
+}
+
 // Prune drops turns and events older than keepDays. Recomputing the session
 // This maintenance operation is only called during startup, before sessions
 // can enqueue new observations. Recomputing the counters afterwards keeps
@@ -384,6 +401,8 @@ func (s *Store) UpsertSession(chatID, sessionID, model string) {
 // remain; without it the per-chat totals would keep counting pruned turns.
 func (s *Store) Prune(keepDays int) {
 	cutoff := time.Now().AddDate(0, 0, -keepDays).UnixMilli()
+	expiredBatches := s.collectExpiredAttachmentBatches(cutoff)
+	prunedAttachments := false
 	for _, q := range []struct {
 		what string
 		sql  string
@@ -398,8 +417,14 @@ func (s *Store) Prune(keepDays int) {
 			s.mu.Lock()
 			s.err = "prune " + q.what + ": " + err.Error()
 			s.mu.Unlock()
+		} else if q.what == "attachments" {
+			prunedAttachments = true
 		}
 	}
+	if prunedAttachments && len(expiredBatches) > 0 {
+		s.removeAttachmentBatches(expiredBatches)
+	}
+	s.pruneAttachmentFiles(cutoff)
 	s.recountSessions()
 }
 

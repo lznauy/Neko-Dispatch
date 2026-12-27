@@ -293,12 +293,14 @@ function detailChanged(next) {
   if (next.workspacePath !== prev.workspacePath || next.card?.workspace?.id !== prev.card?.workspace?.id ||
       next.chatEnabled !== prev.chatEnabled) return true;
   if (next.roleSelectionEnabled !== prev.roleSelectionEnabled) return true;
-  if (next.modelPreference !== prev.modelPreference || next.modelSelectionEnabled !== prev.modelSelectionEnabled || next.roleModel !== prev.roleModel) return true;
+  if (next.modelPreference !== prev.modelPreference || next.reasoningEffortPreference !== prev.reasoningEffortPreference ||
+      next.modelSelectionEnabled !== prev.modelSelectionEnabled || next.roleModel !== prev.roleModel) return true;
   if (next.cardWriteHint !== prev.cardWriteHint || next.cardManagement !== prev.cardManagement) return true;
   if (next.externalEnabled !== prev.externalEnabled || JSON.stringify(next.executions) !== JSON.stringify(prev.executions)) return true;
   if (JSON.stringify(next.conversationCompletions) !== JSON.stringify(prev.conversationCompletions)) return true;
   if (JSON.stringify(next.conversations) !== JSON.stringify(prev.conversations) || next.card?.id !== prev.card?.id || next.card?.deleting !== prev.card?.deleting || next.sessionId !== prev.sessionId || next.snapshotState !== prev.snapshotState ||
       next.live?.sessionId !== prev.live?.sessionId || next.live?.state !== prev.live?.state ||
+      next.live?.model !== prev.live?.model || next.live?.reasoningEffort !== prev.live?.reasoningEffort ||
       next.live?.snapshotState !== prev.live?.snapshotState) return true;
   if (JSON.stringify(next.live?.current) !== JSON.stringify(prev.live?.current) || next.live?.last?.id !== prev.live?.last?.id) return true;
   if ((next.turnTotal ?? 0) !== (prev.turnTotal ?? 0)) return true;
@@ -1105,6 +1107,7 @@ function paintDetail(liveOnly) {
     <div class="detail-identity">
       <div class="detail-badges">
         <strong class="detail-model" aria-label="${uiText("当前模型")}">${esc((live ? live.model : d.model) || uiText("模型未知"))}</strong>
+        ${live?.reasoningEffort ? `<span class="pill" title="${uiText("思考强度")}">${esc(effortLabel(live.reasoningEffort))}</span>` : ''}
         ${(d.card && !live && !d.sessionId ? `<span class="pill">${uiText("未启动")}</span>` : statePill(live?.state || 'dead'))}
         ${snapshotPill(live ? live.snapshotState : d.snapshotState, !!live)}
         ${cur ? `<span class="pill run"><span data-elapsed>${fmtDuration(Date.now() - new Date(cur.startedAt).getTime())}</span> · ${esc(cur.phase || 'running')}</span>` : ''}
@@ -1363,7 +1366,11 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
           <svg class="model-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="m10 3 7 4-7 4-7-4 7-4Zm-7 7 7 4 7-4M3 13l7 4 7-4"/></svg>
           <span id="model-current" class="model-current" aria-hidden="true">${uiText("读取模型…")}</span>
           <span id="model-default" class="model-default" aria-hidden="true" hidden>${uiText("默认")}</span>
-          <select id="chat-model" aria-label="${uiText("对话模型")}" aria-describedby="model-status" disabled><option>${uiText("正在读取模型…")}</option></select></div><span class="model-status" id="model-status" role="status"></span></div>` : ''}</div></div>
+          <select id="chat-model" aria-label="${uiText("对话模型")}" aria-describedby="model-status" disabled><option>${uiText("正在读取模型…")}</option></select></div><span class="model-status" id="model-status" role="status"></span></div>
+        <div class="chat-settings" id="chat-effort-field" hidden><span class="model-caption">${uiText("思考")}</span><div class="chat-model">
+          <span id="effort-current" class="model-current" aria-hidden="true"></span>
+          <span id="effort-default" class="model-default" aria-hidden="true" hidden>${uiText("默认")}</span>
+          <select id="chat-effort" aria-label="${uiText("思考强度")}" aria-describedby="effort-status" disabled></select></div><span class="model-status" id="effort-status" role="status"></span></div>` : ''}</div></div>
     <div class="chat-viewport">
       <div class="chat-messages" id="chat-log" role="log" aria-label="${uiText("对话记录")}" aria-live="polite" tabindex="0"></div>
     </div></section>
@@ -1462,7 +1469,7 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
     if (!button.hidden) return send(input.value.trim(), thread.files, false);
   };
   thread.retry = async turn => {
-    if (thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel) return;
+    if (thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel || thread.changingEffort) return;
     const original = thread.retryInputs?.get(turn.id || turn.localKey);
     if (original || !turn.attachments?.length) {
       return send(original?.text ?? turn.userInput, original?.files || [], true);
@@ -1488,7 +1495,7 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
     }
   };
   async function send(text, files, retry) {
-    if ((!text && !files.length) || thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel) return;
+    if ((!text && !files.length) || thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel || thread.changingEffort) return;
     const headers = {Accept:'application/x-ndjson'};
     let body;
     if (files.length) {
@@ -1513,7 +1520,11 @@ function mountChat(panel, chatId, cardId, modelSelection, writable, roleSelectio
     thread.pending = true;
     thread.preview = new Map();
     paintChatMessages(button, log, thread);
-    if (modelSelection) $('#chat-model', panel).disabled = true;
+    if (modelSelection) {
+      $('#chat-model', panel).disabled = true;
+      const effortSelect = $('#chat-effort', panel);
+      if (effortSelect) effortSelect.disabled = true;
+    }
     if (roleSelection) $('#chat-role',panel).disabled = true;
     try {
       const response = await fetch('/api/sessions/' + encodeURIComponent(chatId) + '/messages', {
@@ -1580,12 +1591,12 @@ function updateRolePicker(panel,detail,live) {
   $('#role-current',panel).textContent=current;
   const busy=thread.pending || thread.restoringFiles || ['starting','running','waiting'].includes(live?.state);
   const hasAlternative=panel.roleChoicesReady && Array.from(select.options).some(o=>!o.disabled && o.value!==id);
-  select.disabled=!hasAlternative || busy || !!thread.changingRole || !!thread.changingModel;
+  select.disabled=!hasAlternative || busy || !!thread.changingRole || !!thread.changingModel || !!thread.changingEffort;
   select.parentElement.title=busy?uiText("本轮结束后可切换角色"):current;
   panel.classList.toggle('saving-role',!!thread.changingRole);
   select.setAttribute('aria-busy',String(!!thread.changingRole));
   $('#role-status',panel).textContent=panel.roleError || '';
-  $('#chat-send',panel).disabled=!!(thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel);
+  $('#chat-send',panel).disabled=!!(thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel || thread.changingEffort);
 }
 
 function mountRolePicker(panel,detail) {
@@ -1607,6 +1618,7 @@ function mountRolePicker(panel,detail) {
     const roleId=select.value;
     thread.changingRole={roleId,roleName:select.selectedOptions[0].text};
     panel.roleError='';
+    panel.effortError='';
     repaint();
     try {
       const role=await mutateCard('/api/sessions/'+encodeURIComponent(chatId)+'/role','PUT',{cardId:card.id,roleId});
@@ -1619,6 +1631,76 @@ function mountRolePicker(panel,detail) {
     } catch(err){panel.roleError=err.message;}
     finally {thread.changingRole=null;repaint();}
   };
+}
+
+function effortLabel(value) {
+  const key = String(value || '').trim().toLowerCase();
+  const labels = {
+    auto: uiText("自动"), none: uiText("关闭思考"), minimal: uiText("极低"), low: uiText("低"),
+    medium: uiText("中"), high: uiText("高"), xhigh: uiText("超高"), max: uiText("最大"),
+  };
+  return labels[key] || value;
+}
+
+function activeCatalogModel(catalog, detail, live) {
+  if (!catalog?.models?.length) return null;
+  const key = detail.roleModel || detail.modelPreference || catalog.active;
+  const byName = catalog.models.find(option => option.name === key);
+  if (live?.model && (!byName || (!detail.roleModel && !detail.modelPreference && byName.model !== live.model))) {
+    const matches = catalog.models.filter(option => option.model === live.model);
+    if (matches.length === 1) return matches[0];
+  }
+  return byName || null;
+}
+
+function updateEffortPicker(panel, detail, live) {
+  const field = $('#chat-effort-field', panel);
+  const select = $('#chat-effort', panel);
+  if (!field || !select) return;
+  const thread = chatThreads.get(chatThreadKey(detail.chatId, detail.card.id));
+  const note = $('#effort-status', panel);
+  const current = $('#effort-current', panel);
+  const badge = $('#effort-default', panel);
+  const activeOption = activeCatalogModel(panel.catalog, detail, live);
+  const supported = Array.isArray(activeOption?.reasoning_efforts) ? activeOption.reasoning_efforts : [];
+  const rawDefault = String(activeOption?.reasoning_effort || '').trim().toLowerCase();
+  const modelDefault = rawDefault === 'auto' ? '' : rawDefault;
+  const savedEffort = detail.reasoningEffortPreference || '';
+  const visible = !!panel.catalog && (supported.length > 0 || !!savedEffort);
+  field.hidden = !visible;
+  if (!visible) {
+    select.disabled = true;
+    note.textContent = '';
+    return;
+  }
+  const values = [''];
+  const options = [`<option value="">${uiText("跟随默认 ·")} ${esc(effortLabel(modelDefault || 'auto'))}</option>`];
+  if (modelDefault) {
+    values.push('auto');
+    options.push(`<option value="auto">${esc(uiText("自动"))}</option>`);
+  }
+  for (const effort of supported) {
+    values.push(effort);
+    options.push(`<option value="${esc(effort)}">${esc(effortLabel(effort))}</option>`);
+  }
+  const unavailable = !!savedEffort && !values.includes(savedEffort);
+  if (unavailable) {
+    options.push(`<option disabled value="${esc(savedEffort)}">${esc(effortLabel(savedEffort))}${uiText("（不可用）")}</option>`);
+  }
+  paintHTML(select, options.join(''));
+  if (select.value !== savedEffort) select.value = savedEffort;
+  badge.hidden = !!savedEffort;
+  current.textContent = !savedEffort
+    ? effortLabel(modelDefault || 'auto')
+    : unavailable
+      ? effortLabel(savedEffort) + uiText("（不可用）")
+      : effortLabel(savedEffort);
+  const busy = thread.pending || thread.restoringFiles || live?.state === 'running' || live?.state === 'waiting';
+  select.disabled = !panel.catalog || (!supported.length && !savedEffort) || busy || !!thread.changingRole || !!thread.changingModel || !!thread.changingEffort;
+  note.textContent = thread.changingEffort ? uiText("正在切换思考强度…") : panel.effortError || '';
+  const referenceHint = activeOption?.reasoning_source === 'origin' && activeOption.reasoning_reference
+    ? uiText("原厂参考（{ref}），以服务商实际支持为准", {ref: activeOption.reasoning_reference}) : '';
+  select.parentElement.title = busy ? uiText("本轮完成后可更换思考强度") : referenceHint || uiText("选择思考强度");
 }
 
 function updateModelPicker(panel, detail, live) {
@@ -1658,17 +1740,19 @@ function updateModelPicker(panel, detail, live) {
     select.title = preference;
     paintHTML(select, `<option>${esc(current.textContent)}</option>`);
   }
-  select.disabled = !!detail.roleModel || !panel.catalog || busy || !!thread.changingRole || !!thread.changingModel;
+  select.disabled = !!detail.roleModel || !panel.catalog || busy || !!thread.changingRole || !!thread.changingModel || !!thread.changingEffort;
   note.textContent = detail.roleModel ? uiText("由角色指定") : thread.changingModel ? uiText("正在切换模型…") : panel.modelError || '';
   note.classList.toggle('role-model-note',!!detail.roleModel);
   select.parentElement.title = busy ? uiText("本轮完成后可更换模型") : select.title || uiText("选择模型");
-  $('#chat-send', panel).disabled = !!(thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel);
+  updateEffortPicker(panel, detail, live);
+  $('#chat-send', panel).disabled = !!(thread.pending || thread.restoringFiles || thread.changingRole || thread.changingModel || thread.changingEffort);
 }
 
 function mountModelPicker(panel, detail) {
   const {chatId, card} = detail;
   const thread = chatThreads.get(chatThreadKey(chatId, card.id));
   const select = $('#chat-model', panel);
+  const effortSelect = $('#chat-effort', panel);
   const repaint = () => {
     if (state.detail?.chatId === chatId && state.detail?.card?.id === card.id) paintDetail(true);
   };
@@ -1681,15 +1765,17 @@ function mountModelPicker(panel, detail) {
     repaint();
   });
   select.onchange = async () => {
-    if (select.disabled || thread.changingModel) return;
+    if (select.disabled || thread.changingModel || thread.changingEffort) return;
     const model = select.value;
     thread.changingModel = true;
     panel.modelError = '';
+    panel.effortError = '';
     repaint();
     try {
       const response = await mutateCard('/api/sessions/' + encodeURIComponent(chatId) + '/model', 'PUT', {cardId:card.id, model});
       if (state.detail?.chatId === chatId && state.detail?.card?.id === card.id) {
-        state.detail.modelPreference = response.modelPreference;
+        state.detail.modelPreference = response.modelPreference || '';
+        state.detail.reasoningEffortPreference = response.reasoningEffortPreference || '';
         state.settingsRevision = (state.settingsRevision || 0) + 1;
       }
     } catch (err) {
@@ -1699,6 +1785,28 @@ function mountModelPicker(panel, detail) {
       repaint();
     }
   };
+  if (effortSelect) {
+    effortSelect.onchange = async () => {
+      if (effortSelect.disabled || thread.changingModel || thread.changingEffort) return;
+      const reasoningEffort = effortSelect.value;
+      thread.changingEffort = true;
+      panel.effortError = '';
+      repaint();
+      try {
+        const response = await mutateCard('/api/sessions/' + encodeURIComponent(chatId) + '/model', 'PUT', {cardId:card.id, reasoningEffort});
+        if (state.detail?.chatId === chatId && state.detail?.card?.id === card.id) {
+          state.detail.modelPreference = response.modelPreference || '';
+          state.detail.reasoningEffortPreference = response.reasoningEffortPreference || '';
+          state.settingsRevision = (state.settingsRevision || 0) + 1;
+        }
+      } catch (err) {
+        panel.effortError = err.message;
+      } finally {
+        thread.changingEffort = false;
+        repaint();
+      }
+    };
+  }
 }
 
 // Network chunks can split both a JSON line and a multi-byte character.
@@ -1769,7 +1877,12 @@ function recordedUpload(input, files) {
       images.add(i);
       return true;
     }
-    return refs[i].startsWith('文件："attachments-') && refs[i].endsWith('-' + name + '"');
+    if (refs[i].startsWith('文件："') && refs[i].endsWith('"')) {
+      const parts = refs[i].slice(4, -1).split('/');
+      return parts.length >= 2 && parts.at(-2).startsWith('attachments-') &&
+        parts.at(-1) === String(i + 1).padStart(2, '0') + '-' + name;
+    }
+    return false;
   }) && (!markers.length || (markers.length === imageCount && markers.every((m,i) => m === `[Image #${i+1}]`)));
   const text = matched ? lines.slice(0,-files.length).join('\n').trimEnd() : input;
   return {text:text || '', images:matched ? images : new Set()};

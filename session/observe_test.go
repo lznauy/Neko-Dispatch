@@ -21,18 +21,24 @@ func writeFake(t *testing.T, script string) string {
 	return path
 }
 
-const initFrame = `{"type":"system","subtype":"init","session_id":"sess-1","run_id":"run_1","user_message_uuid":"u-1","model":"test-model","cwd":"/tmp/ws","nekocode_version":"v9.9.9","capabilities":["text","context.snapshot"]}`
+func fakeInitReply(sessionID, methodsJSON string) string {
+	return `read -r _init
+_id=$(printf '%s' "$_init" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+printf '%s\n' '{"type":"control_response","request_id":"'"$_id"'","ok":true,"result":{"protocol_version":"nekocode-headless/3","version":"v9.9.9","cwd":"/tmp/ws","session_id":"` + sessionID + `","model":{"provider":"openai","model":"test-model"},"methods":` + methodsJSON + `}}'`
+}
+
+const initFrame = `{"type":"system","subtype":"init","protocol_version":"nekocode-headless/3","session_id":"sess-1","run_id":"run_1","input_id":"u-1","model":{"provider":"openai","model":"test-model"},"permission_mode":"manual"}`
 
 func TestSessionObservesTurnFrames(t *testing.T) {
-	bin := writeFake(t, `
+	bin := writeFake(t, fakeInitReply("sess-1", `["context.snapshot"]`)+`
 read -r _user
 echo '`+initFrame+`'
-echo '{"type":"system","subtype":"nekocode_event","event_type":"phase_changed","payload":{"phase":"Reasoning"}}'
-echo '{"type":"system","subtype":"nekocode_event","event_type":"context_updated","payload":{"context":{"budget":1000,"used":400,"free":600,"percentUsed":0.4,"segments":[{"key":"system","label":"系统提示","tokens":100,"tone":"muted"},{"key":"free","label":"剩余","tokens":600,"tone":"free"}]}}}'
-echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"read","input":{"path":"/tmp/x"}}]}}'
-echo '{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","is_error":false,"content":"ok"}]}}'
-echo '{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"done text"}]}}'
-echo '{"type":"result","user_message_uuid":"u-1","run_id":"run_1","subtype":"success","is_error":false,"result":"final","duration_ms":1200,"step_count":3,"stop_reason":"success","nekocode_usage":{"turnInput":900,"turnCached":800,"turnNew":100,"turnOutput":42,"turnReasoning":7,"turnCacheReported":true,"contextTokens":400,"contextBudget":1000,"compactCount":0}}'
+echo '{"type":"event","event":"phase_changed","payload":{"phase":"Reasoning"}}'
+echo '{"type":"event","event":"context_updated","payload":{"budget":1000,"used":400,"free":600,"percentUsed":0.4,"segments":[{"key":"system","label":"系统提示","tokens":100,"tone":"muted"},{"key":"free","label":"剩余","tokens":600,"tone":"free"}]}}'
+echo '{"type":"tool_use","id":"call_1","name":"read","input":{"path":"/tmp/x"}}'
+echo '{"type":"tool_result","tool_use_id":"call_1","is_error":false,"content":"ok"}'
+echo '{"type":"assistant","message_id":"m1","kind":"text","text":"done text"}'
+echo '{"type":"result","input_id":"u-1","run_id":"run_1","ok":true,"stop_reason":"completed","result":"final","duration_ms":1200,"step_count":3,"usage":{"turnInput":900,"turnCached":800,"turnNew":100,"turnOutput":42,"turnReasoning":7,"turnCacheReported":true,"contextTokens":400,"contextBudget":1000,"compactCount":0}}'
 # Stay alive so the session is not marked dead before assertions run.
 sleep 5
 `)
@@ -84,7 +90,7 @@ sleep 5
 		t.Fatalf("segments = %+v", snap.Context.Segments)
 	}
 	last := snap.Last
-	if last == nil || last.DurationMS != 1200 || last.StepCount != 3 || last.ToolCalls != 1 || last.StopReason != "success" {
+	if last == nil || last.DurationMS != 1200 || last.StepCount != 3 || last.ToolCalls != 1 || last.StopReason != "completed" {
 		t.Fatalf("last = %+v", last)
 	}
 	if last.Usage.TurnInput != 900 || last.Usage.ContextTokens != 400 {
@@ -125,10 +131,10 @@ sleep 5
 }
 
 func TestSessionCountsFailedTurns(t *testing.T) {
-	bin := writeFake(t, `
+	bin := writeFake(t, fakeInitReply("sess-2", `[]`)+`
 read -r _user
-echo '{"type":"system","subtype":"init","session_id":"sess-2","run_id":"run_2","model":"m","capabilities":[]}'
-echo '{"type":"result","user_message_uuid":"u-2","run_id":"run_2","subtype":"error_during_execution","is_error":true,"result":"","errors":["boom"],"duration_ms":5}'
+echo '{"type":"system","subtype":"init","protocol_version":"nekocode-headless/3","session_id":"sess-2","run_id":"run_2","model":{"provider":"openai","model":"m"}}'
+echo '{"type":"result","input_id":"u-2","run_id":"run_2","ok":false,"stop_reason":"execution_error","result":"","error":"boom","duration_ms":5}'
 sleep 5
 `)
 	s := New(Options{Bin: bin, Dir: t.TempDir()}, nil)
@@ -152,13 +158,17 @@ func TestSessionSettlesTurnThroughObserveRun(t *testing.T) {
 	bin := writeFake(t, `
 while read -r line; do
   case "$line" in
-    *'"subtype":"observe.run"'*)
+    *'"method":"initialize"'*)
       id=$(printf '%s' "$line" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
-      printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{"run":{"id":"run_obs","state":"done","started_at":"2026-10-17T10:00:00Z","finished_at":"2026-10-17T10:00:09Z","duration_ms":9000,"tools":4,"tool_errors":1,"subagents":2},"tools":[{"name":"read","status":"done","duration_ms":12},{"name":"shell","status":"blocked","is_error":true,"duration_ms":30}]}}}'
+      printf '%s\n' '{"type":"control_response","request_id":"'"$id"'","ok":true,"result":{"protocol_version":"nekocode-headless/3","session_id":"sess-obs","model":{"provider":"openai","model":"m"},"methods":["context.snapshot","observe.run"]}}'
       ;;
-    *'"role":"user"'*)
-      printf '%s\n' '{"type":"system","subtype":"init","session_id":"sess-obs","run_id":"run_obs","model":"m","capabilities":["text","context.snapshot","observe.run"]}'
-      printf '%s\n' '{"type":"result","user_message_uuid":"u-obs","run_id":"run_obs","subtype":"success","is_error":false,"result":"final text","duration_ms":120,"nekocode_usage":{"turnInput":500,"turnCached":400,"turnNew":100,"turnOutput":30,"turnCacheReported":true}}'
+    *'"method":"observe.run"'*)
+      id=$(printf '%s' "$line" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+      printf '%s\n' '{"type":"control_response","request_id":"'"$id"'","ok":true,"result":{"run":{"id":"run_obs","state":"done","started_at":"2026-10-17T10:00:00Z","finished_at":"2026-10-17T10:00:09Z","duration_ms":9000,"tools":4,"tool_errors":1,"subagents":2},"tools":[{"name":"read","status":"done","duration_ms":12},{"name":"shell","status":"blocked","is_error":true,"duration_ms":30}]}}'
+      ;;
+    *'"type":"user"'*)
+      printf '%s\n' '{"type":"system","subtype":"init","protocol_version":"nekocode-headless/3","session_id":"sess-obs","run_id":"run_obs","model":{"provider":"openai","model":"m"}}'
+      printf '%s\n' '{"type":"result","input_id":"u-obs","run_id":"run_obs","ok":true,"stop_reason":"completed","result":"final text","duration_ms":120,"usage":{"turnInput":500,"turnCached":400,"turnNew":100,"turnOutput":30,"turnCacheReported":true}}'
       ;;
   esac
 done
@@ -197,7 +207,7 @@ done
 	if last.ToolCalls != 4 || last.ToolErrors != 1 || last.SubAgents != 2 {
 		t.Fatalf("tool stats = %d/%d subagents=%d", last.ToolCalls, last.ToolErrors, last.SubAgents)
 	}
-	// result.nekocode_usage stays authoritative for tokens.
+	// result.usage stays authoritative for tokens.
 	if snap.Tokens.Input != 500 || snap.Tokens.Cached != 400 || snap.Tokens.Output != 30 {
 		t.Fatalf("tokens = %+v", snap.Tokens)
 	}
@@ -228,10 +238,10 @@ done
 }
 
 func TestSessionFallsBackWhenObserveRunNeverAnswers(t *testing.T) {
-	bin := writeFake(t, `
+	bin := writeFake(t, fakeInitReply("sess-fb", `["observe.run"]`)+`
 read -r _user
-echo '{"type":"system","subtype":"init","session_id":"sess-fb","run_id":"run_fb","model":"m","capabilities":["text","observe.run"]}'
-echo '{"type":"result","user_message_uuid":"u-fb","run_id":"run_fb","subtype":"success","is_error":false,"result":"fallback text","duration_ms":321,"step_count":2,"nekocode_usage":{"turnInput":10,"turnOutput":5}}'
+echo '{"type":"system","subtype":"init","protocol_version":"nekocode-headless/3","session_id":"sess-fb","run_id":"run_fb","model":{"provider":"openai","model":"m"}}'
+echo '{"type":"result","input_id":"u-fb","run_id":"run_fb","ok":true,"stop_reason":"completed","result":"fallback text","duration_ms":321,"step_count":2,"usage":{"turnInput":10,"turnOutput":5}}'
 sleep 10
 `)
 	s := New(Options{Bin: bin, Dir: t.TempDir()}, nil)
@@ -273,16 +283,16 @@ sleep 10
 func TestLateObserveRunResponseIsIgnored(t *testing.T) {
 	// Answer observe.run only after settleWait: the turn must already be
 	// settled from the frame, and the late payload must change nothing.
-	bin := writeFake(t, `
+	bin := writeFake(t, fakeInitReply("sess-late", `["observe.run"]`)+`
 read -r _user
-echo '{"type":"system","subtype":"init","session_id":"sess-late","run_id":"run_late","model":"m","capabilities":["text","observe.run"]}'
-echo '{"type":"result","user_message_uuid":"u-late","run_id":"run_late","subtype":"success","is_error":false,"result":"late text","duration_ms":111,"step_count":1,"nekocode_usage":{"turnInput":7,"turnOutput":3}}'
+echo '{"type":"system","subtype":"init","protocol_version":"nekocode-headless/3","session_id":"sess-late","run_id":"run_late","model":{"provider":"openai","model":"m"}}'
+echo '{"type":"result","input_id":"u-late","run_id":"run_late","ok":true,"stop_reason":"completed","result":"late text","duration_ms":111,"step_count":1,"usage":{"turnInput":7,"turnOutput":3}}'
 sleep 1
 while read -r line; do
   case "$line" in
-    *'"subtype":"observe.run"'*)
+    *'"method":"observe.run"'*)
       id=$(printf '%s' "$line" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
-      printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"'"$id"'","response":{"run":{"id":"run_late","duration_ms":99999,"tools":99}}}}'
+      printf '%s\n' '{"type":"control_response","request_id":"'"$id"'","ok":true,"result":{"run":{"id":"run_late","duration_ms":99999,"tools":99}}}'
       ;;
   esac
 done
@@ -359,15 +369,13 @@ func waitFor(t *testing.T, cond func() bool) {
 
 func TestFinalAnswerAfterToolFailure(t *testing.T) {
 	for _, tc := range []struct {
-		name, subtype, stop, answer, runError string
-		wantFailed                            bool
+		name, stop, answer, runError string
+		ok, wantFailed               bool
 	}{
-		{"answered", "success", "completed", "最终结论", "", false},
-		{"legacy result", "", "", "最终结论", "", false},
-		{"missing answer", "", "", "  ", "", true},
-		{"run error", "", "", "部分输出", "storage failure", true},
-		{"cancelled", "error_cancelled", "", "部分输出", "", true},
-		{"step limit", "", "step_limit", "部分输出", "", true},
+		{"answered", "completed", `"最终结论"`, "", true, false},
+		{"run error", "execution_error", `"部分输出"`, "storage failure", false, true},
+		{"cancelled", "cancelled", `"部分输出"`, "", false, true},
+		{"step limit", "step_limit", `"部分输出"`, "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(Options{}, nil)
@@ -375,10 +383,7 @@ func TestFinalAnswerAfterToolFailure(t *testing.T) {
 			s.stats.Started("run", "model", "thinking")
 			s.stats.ToolStarted("call", "read", "")
 			s.stats.ToolFinished("call", true)
-			f := wireFrame{Type: "result", RunID: "run", IsError: true, Subtype: tc.subtype, StopReason: tc.stop, Result: tc.answer}
-			if tc.runError != "" {
-				f.Errors = []string{tc.runError}
-			}
+			f := wireFrame{Type: "result", RunID: "run", OK: tc.ok, StopReason: tc.stop, Result: []byte(tc.answer), Error: tc.runError}
 			s.observe(&f, nil, nil)
 			snap := s.Snapshot("chat")
 			if snap.Last.IsError != tc.wantFailed || (snap.FailedTurns > 0) != tc.wantFailed || snap.Last.ToolErrors != 1 {
@@ -390,24 +395,21 @@ func TestFinalAnswerAfterToolFailure(t *testing.T) {
 
 func TestResultBeforeToolObservation(t *testing.T) {
 	for _, tc := range []struct {
-		subtype, stop string
-		wantFailed    bool
+		name, stop     string
+		ok, wantFailed bool
 	}{
-		{"success", "completed", false},
-		{"success", "", false},
-		{"", "completed", false},
-		{"", "", true},
-		{"error_during_execution", "completed", true},
-		{"success", "incomplete", true},
+		{"completed", "completed", true, false},
+		{"execution_error", "execution_error", false, true},
+		{"incomplete", "incomplete", false, true},
 	} {
-		t.Run(tc.subtype+"-"+tc.stop, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			s := New(Options{}, nil)
 			s.stats.Send("u")
 			s.stats.Started("run", "model", "thinking")
 			reply := make(chan TurnRecord, 1)
 			s.replies = map[string]*replyDestination{"u": {result: reply}}
-			s.observe(&wireFrame{Type: "result", UserMessageUUID: "u", RunID: "run", IsError: true,
-				Subtype: tc.subtype, StopReason: tc.stop, Result: "最终结论"}, nil, nil)
+			s.observe(&wireFrame{Type: "result", InputID: "u", RunID: "run", OK: tc.ok,
+				StopReason: tc.stop, Result: []byte(`"最终结论"`)}, nil, nil)
 			select {
 			case rec := <-reply:
 				var observed observedRun

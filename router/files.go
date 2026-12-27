@@ -190,6 +190,86 @@ func (r *Router) DefaultWorkspace() (base string, perTask bool) {
 	return filepath.Join(data, "workspaces"), true
 }
 
+func (r *Router) attachmentRoot() (string, error) {
+	data := r.opts.DataDir
+	if data == "" {
+		data = platform.DataDir()
+	}
+	return filepath.Abs(filepath.Join(data, "attachments"))
+}
+
+func attachmentRouteKey(route string) (string, error) {
+	if !filepath.IsLocal(route) || route == "." || strings.ContainsAny(route, `/\`) {
+		return "", errors.New("无效的附件目录标识")
+	}
+	if len(route) > 240 {
+		return fmt.Sprintf("route-%x", sha256.Sum256([]byte(route))), nil
+	}
+	return route, nil
+}
+
+// attachmentDir prepares a per-conversation attachment directory under DataDir,
+// isolated from the worker workspace so uploads never pollute project files.
+func (r *Router) attachmentDir(route string) (string, error) {
+	base, err := r.attachmentRoot()
+	if err != nil {
+		return "", err
+	}
+	key, err := attachmentRouteKey(route)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(base, 0700); err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if err := root.Mkdir(key, 0700); err != nil && !os.IsExist(err) {
+		return "", err
+	}
+	info, err := root.Lstat(key)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", errors.New("附件路径不是目录")
+	}
+	return filepath.Join(base, key), nil
+}
+
+func (r *Router) removeAttachmentDir(route string) error {
+	base, err := r.attachmentRoot()
+	if err != nil {
+		return err
+	}
+	key, err := attachmentRouteKey(route)
+	if err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(base)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	info, err := root.Lstat(key)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("附件路径不是目录")
+	}
+	return root.RemoveAll(key)
+}
+
 // parseFileCommand 解析 "/file [路径]" 命令（@机器人 前缀已在 Dispatch 剥离，
 // 故要求命令位于文本开头，避免把提及该命令的普通对话误判为文件请求）。
 // 返回 arg 为空表示 "/file" 不带参数。

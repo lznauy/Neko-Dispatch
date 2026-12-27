@@ -43,7 +43,7 @@ func DeleteSaved(ctx context.Context, opts Options, id string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req := map[string]any{"type": "control_request", "request_id": "delete", "request": map[string]string{"subtype": "session.delete", "session_id": id}}
+	req := map[string]any{"type": "control_request", "request_id": "delete", "method": "session.delete", "params": map[string]string{"session_id": id}}
 	data, err := json.Marshal(req)
 	if err != nil {
 		return err
@@ -66,20 +66,21 @@ func DeleteSaved(ctx context.Context, opts Options, id string) error {
 	// A zero exit status alone also occurs with peers which ignore controls.
 	for _, line := range bytes.Split(data, []byte{'\n'}) {
 		var frame struct {
-			Type     string
-			Response struct {
-				RequestID      string `json:"request_id"`
-				Subtype, Error string
-				Response       struct{ Deleted string }
-			}
+			Type      string `json:"type"`
+			RequestID string `json:"request_id"`
+			OK        bool   `json:"ok"`
+			Error     string `json:"error"`
+			Result    struct {
+				Deleted string `json:"deleted"`
+			} `json:"result"`
 		}
-		if json.Unmarshal(line, &frame) != nil || frame.Type != "control_response" || frame.Response.RequestID != "delete" {
+		if json.Unmarshal(line, &frame) != nil || frame.Type != "control_response" || frame.RequestID != "delete" {
 			continue
 		}
-		if frame.Response.Subtype == "success" && frame.Response.Response.Deleted == id {
+		if frame.OK && frame.Result.Deleted == id {
 			return nil
 		}
-		return fmt.Errorf("NekoCode 拒绝删除 session: %s", frame.Response.Error)
+		return fmt.Errorf("NekoCode 拒绝删除 session: %s", frame.Error)
 	}
 	if err != nil {
 		return fmt.Errorf("启动 session 删除操作: %w", err)

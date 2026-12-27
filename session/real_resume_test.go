@@ -99,8 +99,8 @@ func TestRealHeadlessImageAndResume(t *testing.T) {
 				t.Fatal(ctx.Err())
 			}
 		}
-		if reply != "local reply" || !s.Stats().Capability("observe.run") {
-			t.Fatalf("reply=%q capabilities=%v", reply, s.Stats().Capabilities())
+		if reply != "local reply" || !s.Stats().Method("observe.run") {
+			t.Fatalf("reply=%q methods=%v", reply, s.Stats().Methods())
 		}
 		select {
 		case body := <-requests:
@@ -160,5 +160,36 @@ func TestRealHeadlessImageAndResume(t *testing.T) {
 	}
 	if len(requests) != 1 {
 		t.Fatalf("replacement sent %d model requests", len(requests))
+	}
+	<-requests
+
+	// Verify --attachment-dir keeps uploaded images and files completely out of the workspace.
+	cleanWork := t.TempDir()
+	attDir := t.TempDir()
+	attSess := New(Options{Bin: bin, Dir: cleanWork, AttachmentDir: attDir, PinSession: true}, nil)
+	if err := attSess.Start(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { attSess.Close(); attSess.Wait() }()
+	attRec, err := attSess.AskWithAttachments(ctx, "", "Inspect the attachment", []Attachment{
+		{Name: "pixel.png", Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader(string(png))), nil }},
+		{Name: "notes.txt", Open: func() (io.ReadCloser, error) { return io.NopCloser(strings.NewReader("attachment note")), nil }},
+	}, nil)
+	if err != nil || attRec.ResultText != "local reply" || len(attRec.Attachments) != 2 {
+		t.Fatalf("attachment-dir turn failed: rec=%+v err=%v", attRec, err)
+	}
+	select {
+	case body := <-requests:
+		if !strings.Contains(body, "data:image/png;base64,") {
+			t.Fatalf("attachment-dir image did not reach model: %s", body)
+		}
+		if !strings.Contains(body, attDir) {
+			t.Fatalf("attachment-dir root missing from model request: %s", body)
+		}
+	default:
+		t.Fatal("missing model request for attachment-dir turn")
+	}
+	if entries, err := os.ReadDir(cleanWork); err != nil || len(entries) != 0 {
+		t.Fatalf("workspace was polluted despite --attachment-dir: entries=%v err=%v", entries, err)
 	}
 }

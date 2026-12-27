@@ -9,7 +9,8 @@ import (
 // Before the fix the empty uuid was remembered in seen and every later
 // empty-id message was dropped as a duplicate.
 func TestSendImageDoesNotDedupeEmptyUUID(t *testing.T) {
-	path := writeFake(t, `cat >/dev/null`)
+	path := writeFake(t, fakeInitReply("sess-empty", `[]`)+`
+cat >/dev/null`)
 	s := New(Options{Bin: path}, nil)
 	if err := s.Start(context.Background(), nil); err != nil {
 		t.Fatal(err)

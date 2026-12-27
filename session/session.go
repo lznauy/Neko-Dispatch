@@ -21,6 +21,16 @@ import (
 	uuidgen "github.com/google/uuid"
 )
 
+// ProtocolVersion is the nekocode-headless wire protocol version spoken by this client.
+const ProtocolVersion = "nekocode-headless/3"
+
+// ModelSelection mirrors NekoCode's structured runtime model selection object.
+type ModelSelection struct {
+	Provider        string `json:"provider"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+}
+
 // Handler 接收子进程产出的文本输出。
 // final 为 true 时表示一个 turn 的最终 result；false 时为 assistant 中间文本。
 type Handler func(final bool, text string)
@@ -40,12 +50,15 @@ type Observer interface {
 
 // Options 控制子进程行为。
 type Options struct {
-	Role            string // qualified NekoCode role package selected for this worker
-	ModelPreference string // applied before this worker accepts its first user frame
+	Role                      string // qualified NekoCode role package selected for this worker
+	ModelPreference           string // applied before this worker accepts its first user frame
+	ReasoningEffortPreference string // applied together with ModelPreference before the first user frame
 	// Bin 是 nekocode CLI 可执行文件路径（如 nekocode-tui）。
 	Bin string
 	// Dir 是子进程工作目录（每个会话可独立，实现状态隔离）。
 	Dir string
+	// AttachmentDir 非空时存放该会话的上传附件，并通过 --attachment-dir 挂为只读根，避免污染工作区。
+	AttachmentDir string
 	// ResumeSessionID 非空时以 --resume 恢复已有会话。
 	ResumeSessionID string
 	NewIfMissing    bool // Accept a fresh binding only when NekoCode confirms the requested ID is missing.
@@ -76,7 +89,9 @@ type Session struct {
 	controlReplies map[string]chan controlResponse
 	resumeReady    chan struct{} // closed by the reader before any resumed input can be sent
 	resumeErr      error
+	initialized    bool   // guarded by sendMu
 	restoreModel   string // guarded by sendMu
+	restoreEffort  string // guarded by sendMu
 	writeMu        sync.Mutex
 	seenMu         sync.Mutex
 	seen           map[string]bool // user message uuid 去重
@@ -111,8 +126,10 @@ type Session struct {
 func New(opts Options, observerFor func(*Stats) Observer) *Session {
 	opts.Bin = executable(opts.Bin)
 	s := &Session{
-		controlReplies: make(map[string]chan controlResponse), restoreModel: opts.ModelPreference,
-		seen: make(map[string]bool), stats: NewStats(),
+		controlReplies: make(map[string]chan controlResponse),
+		restoreModel:   opts.ModelPreference,
+		restoreEffort:  opts.ReasoningEffortPreference,
+		seen:           make(map[string]bool), stats: NewStats(),
 		ctxPollIDs: make(map[string]struct{}), ctxDone: make(chan struct{}),
 		runByRequest: make(map[string]*pendingRun),
 	}
@@ -157,6 +174,9 @@ func (s *Session) Start(ctx context.Context, onFrame Handler) error {
 		}
 	}
 	args = append(args, "--include-partial-messages")
+	if s.opts.AttachmentDir != "" {
+		args = append(args, "--attachment-dir", s.opts.AttachmentDir)
+	}
 	cmd := headlessCommand(runCtx, s.opts.Bin, s.opts.Dir, args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -260,60 +280,37 @@ type wireFrame struct {
 	Type              string          `json:"type"`
 	Subtype           string          `json:"subtype"`
 	RequestID         string          `json:"request_id"`
+	Method            string          `json:"method"`
+	Params            json.RawMessage `json:"params"`
 	SessionID         string          `json:"session_id"`
-	UserMessageUUID   string          `json:"user_message_uuid"`
+	InputID           string          `json:"input_id"`
 	RunID             string          `json:"run_id"`
-	Model             string          `json:"model"`
-	CWD               string          `json:"cwd"`
-	Version           string          `json:"nekocode_version"`
-	Event             json.RawMessage `json:"event"`
+	Model             ModelSelection  `json:"model"`
 	MessageID         string          `json:"message_id"`
-	SubagentID        string          `json:"nekocode_subagent_id"`
-	ParentToolUseID   string          `json:"parent_tool_use_id"`
-	EventType         string          `json:"event_type"`
+	Kind              string          `json:"kind"`
+	Text              string          `json:"text"`
+	ID                string          `json:"id"`
+	Name              string          `json:"name"`
+	Input             json.RawMessage `json:"input"`
+	ToolUseID         string          `json:"tool_use_id"`
+	SubagentID        string          `json:"subagent_id"`
+	Event             string          `json:"event"`
 	Payload           json.RawMessage `json:"payload"`
-	Result            string          `json:"result"`
+	OK                bool            `json:"ok"`
+	Result            json.RawMessage `json:"result"`
 	IsError           bool            `json:"is_error"`
 	ErrorCode         string          `json:"error_code"`
 	ReplacedSessionID string          `json:"replaced_session_id"`
 	Reason            string          `json:"reason"`
 	Fatal             bool            `json:"fatal"`
 	Error             string          `json:"error"`
-	RejectedUUID      *string         `json:"rejected_uuid"`
 	DurationMS        int64           `json:"duration_ms"`
 	StopReason        string          `json:"stop_reason"`
 	StepCount         int             `json:"step_count"`
-	Usage             *Usage          `json:"nekocode_usage"`
-	Errors            []string        `json:"errors"`
-	Capabilities      []string        `json:"capabilities"`
+	Usage             *Usage          `json:"usage"`
 	Source            struct {
 		Kind string `json:"kind"`
-	} `json:"nekocode_source"`
-	Server struct {
-		SessionID string `json:"session_id"`
-		// model is a ModelSelection object in current protocol versions and a
-		// bare string in older ones. Decoding it as a string made the whole
-		// init frame fail, which silently dropped every capability.
-		Model FlexibleString `json:"model"`
-	} `json:"server"`
-	Response struct {
-		Subtype   string          `json:"subtype"`
-		RequestID string          `json:"request_id"`
-		Body      json.RawMessage `json:"response"`
-		Error     string          `json:"error"`
-	} `json:"response"`
-	Message struct {
-		ID      string `json:"id"`
-		Content []struct {
-			Type      string          `json:"type"`
-			Text      string          `json:"text"`
-			ID        string          `json:"id"`
-			Name      string          `json:"name"`
-			ToolUseID string          `json:"tool_use_id"`
-			IsError   bool            `json:"is_error"`
-			Input     json.RawMessage `json:"input"`
-		} `json:"content"`
-	} `json:"message"`
+	} `json:"source"`
 }
 
 func (s *Session) readLoop(ctx context.Context, stdout io.Reader, onFrame Handler) error {
@@ -398,128 +395,81 @@ func (s *Session) awaitResume(ctx context.Context) error {
 }
 
 func (f *wireFrame) boundSessionID() string {
-	if f.SessionID != "" {
-		return f.SessionID
-	}
-	return f.Server.SessionID
+	return f.SessionID
 }
 
 // observe converts one frame into stats/observer updates. The text handler
 // contract stays identical: assistant text and the final result.
-func (s *Session) observe(f *wireFrame, raw []byte, onFrame Handler) {
+func (s *Session) observe(f *wireFrame, _ []byte, onFrame Handler) {
 	obs := s.observer()
 	switch f.Type {
 	case "system":
 		s.observeSystem(f, obs, onFrame)
-	case "stream_event":
-		var event struct {
-			Type  string
-			Delta struct{ Type, Text string }
-		}
-		if f.SubagentID == "" && f.ParentToolUseID == "" && json.Unmarshal(f.Event, &event) == nil && event.Type == "content_block_delta" && event.Delta.Type == "text_delta" {
-			s.preview(f.UserMessageUUID, TextEdit{ID: f.MessageID, Text: event.Delta.Text})
+	case "event":
+		s.observeEvent(f)
+	case "delta":
+		if f.Kind == "text" {
+			s.preview(f.InputID, TextEdit{ID: f.MessageID, Text: f.Text})
 		}
 	case "assistant":
-		mainMessage := f.SubagentID == "" && f.ParentToolUseID == ""
-		showText := mainMessage
-		for _, blk := range f.Message.Content {
-			if blk.Type == "tool_use" {
-				if mainMessage {
-					s.preview(f.UserMessageUUID, TextEdit{Reset: true})
-				}
-				showText = false
-				break
+		if f.Kind == "text" {
+			s.preview(f.InputID, TextEdit{ID: f.MessageID, Text: f.Text, Replace: true})
+			if strings.TrimSpace(f.Text) != "" && onFrame != nil {
+				onFrame(false, f.Text)
 			}
 		}
-		for _, blk := range f.Message.Content {
-			switch blk.Type {
-			case "tool_use":
-				detail := toolArgSummary(blk.Input)
-				s.stats.ToolStarted(blk.ID, blk.Name, detail)
-			case "text":
-				if showText {
-					s.preview(f.UserMessageUUID, TextEdit{ID: f.Message.ID, Text: blk.Text, Replace: true})
-				}
-				if strings.TrimSpace(blk.Text) != "" && onFrame != nil {
-					onFrame(false, blk.Text)
-				}
-			}
+	case "tool_use":
+		if f.SubagentID == "" {
+			s.preview(f.InputID, TextEdit{Reset: true})
 		}
-	case "user":
-		for _, blk := range f.Message.Content {
-			if blk.Type == "tool_result" {
-				s.stats.ToolFinished(blk.ToolUseID, blk.IsError)
-			}
-		}
+		s.stats.ToolStarted(f.ID, f.Name, toolArgSummary(f.Input))
+	case "tool_result":
+		s.stats.ToolFinished(f.ToolUseID, f.IsError)
 	case "result":
+		var resultText string
+		_ = json.Unmarshal(f.Result, &resultText)
 		rec := TurnRecord{
-			ID: f.UserMessageUUID, UserUUID: f.UserMessageUUID, RunID: f.RunID,
+			ID: f.InputID, UserUUID: f.InputID, RunID: f.RunID,
 			FinishedAt: time.Now(), DurationMS: f.DurationMS, StepCount: f.StepCount,
-			StopReason: f.StopReason, IsError: f.IsError, ResultText: f.Result,
+			StopReason: f.StopReason, IsError: !f.OK, ResultText: resultText, Error: f.Error,
 		}
 		if f.Usage != nil {
 			rec.Usage = *f.Usage
 		}
-		if len(f.Errors) > 0 {
-			rec.Error = f.Errors[0]
-		}
 		// Settle through the runtime's observe.run projection when available;
 		// the result frame supplies tokens and is the fallback after settleWait.
 		rec = s.stats.Capture(rec)
-		if rec.IsError && f.completedWithAnswer(rec.ToolErrors) {
-			rec.IsError = false
-		}
 		s.beginRunObservation(rec, onFrame)
 	case "control_request":
-		s.answerControl(raw)
+		s.answerControl(f)
 	case "control_response":
 		s.observeControlResponse(f)
-	}
-}
-
-// Tool failures may arrive via observe.run after chat delivery. An explicit
-// success with a final answer can override an aggregate is_error immediately.
-func (f *wireFrame) completedWithAnswer(toolErrors int) bool {
-	if f.Fatal || f.Error != "" || f.ErrorCode != "" || len(f.Errors) != 0 || strings.TrimSpace(f.Result) == "" {
-		return false
-	}
-	if f.Subtype != "" && f.Subtype != "success" {
-		return false
-	}
-	switch f.StopReason {
-	case "completed", "success":
-		return true
-	case "":
-		// Legacy frames with no terminal status need evidence of a tool error.
-		return f.Subtype == "success" || toolErrors > 0
-	default:
-		return false
 	}
 }
 
 func (s *Session) observeSystem(f *wireFrame, obs Observer, onFrame Handler) {
 	switch f.Subtype {
 	case "init":
-		model := firstNonEmpty(f.Model, f.Server.Model.String())
-		init := map[string]any{
-			"model": model, "cwd": f.CWD,
-			"nekocode_version": f.Version, "capabilities": toAnySlice(f.Capabilities),
+		init := map[string]any{}
+		if f.Model.Model != "" {
+			init["model"] = f.Model.Model
+			init["reasoning_effort"] = f.Model.ReasoningEffort
+		} else if f.Model.ReasoningEffort != "" {
+			init["reasoning_effort"] = f.Model.ReasoningEffort
 		}
-		s.stats.SetSession(f.boundSessionID(), init)
-		obs.SessionID(f.boundSessionID(), init)
+		s.stats.SetSession(f.SessionID, init)
+		obs.SessionID(f.SessionID, init)
 		s.replyMu.Lock()
-		dest := s.replies[f.UserMessageUUID]
+		dest := s.replies[f.InputID]
 		dashboard := dest != nil && dest.dashboard
 		s.replyMu.Unlock()
-		s.stats.startRun(f.RunID, model, "thinking", f.Source.Kind == "task_completion" && f.RunID != "", dashboard && s.stats.Capability("interrupt"))
+		s.stats.startRun(f.RunID, f.Model.Model, "thinking", f.Source.Kind == "task_completion" && f.RunID != "", dashboard && s.stats.Method("interrupt"))
 	case "session_changed":
 		s.stats.SetSession(f.SessionID, nil)
 		obs.SessionID(f.SessionID, nil)
-	case "nekocode_event":
-		s.observeEvent(f, obs)
 	case "error":
-		if f.RejectedUUID != nil && s.stats.Reject(*f.RejectedUUID) {
-			id := *f.RejectedUUID
+		if f.InputID != "" && s.stats.Reject(f.InputID) {
+			id := f.InputID
 			reply := s.takeReply(id)
 			s.seenMu.Lock()
 			delete(s.seen, id)
@@ -532,8 +482,8 @@ func (s *Session) observeSystem(f *wireFrame, obs Observer, onFrame Handler) {
 	}
 }
 
-func (s *Session) observeEvent(f *wireFrame, obs Observer) {
-	switch f.EventType {
+func (s *Session) observeEvent(f *wireFrame) {
+	switch f.Event {
 	case "phase_changed":
 		var p struct {
 			Phase string `json:"phase"`
@@ -542,11 +492,9 @@ func (s *Session) observeEvent(f *wireFrame, obs Observer) {
 			s.stats.Phase(p.Phase)
 		}
 	case "context_updated":
-		var p struct {
-			Context ContextSnapshot `json:"context"`
-		}
-		if json.Unmarshal(f.Payload, &p) == nil && p.Context.Budget > 0 {
-			s.stats.ContextUpdated(p.Context)
+		var ctx ContextSnapshot
+		if json.Unmarshal(f.Payload, &ctx) == nil && ctx.Budget > 0 {
+			s.stats.ContextUpdated(ctx)
 		}
 	case "subagent_started":
 		var p struct {
@@ -594,35 +542,33 @@ func (s *Session) CurrentSession() string {
 }
 
 // answerControl 自动应答服务端反向请求：审批按配置放行或拒绝，提问一律拒绝。
-func (s *Session) answerControl(line []byte) {
-	var f struct {
-		RequestID string `json:"request_id"`
-		Request   struct {
-			Subtype string `json:"subtype"`
-			Tool    string `json:"tool_name"`
-		} `json:"request"`
-	}
-	if json.Unmarshal(line, &f) != nil || f.RequestID == "" {
+func (s *Session) answerControl(f *wireFrame) {
+	if f.RequestID == "" {
 		return
 	}
-	resp := map[string]any{
-		"subtype":    "success",
-		"request_id": f.RequestID,
-	}
-	switch f.Request.Subtype {
-	case "can_use_tool":
-		// 群聊机器人场景无人工审批环节，工具调用一律放行（仅当次请求，不落权限规则）。
+	var result map[string]any
+	switch f.Method {
+	case "approval":
+		var params struct {
+			Tool string `json:"tool_name"`
+		}
+		_ = json.Unmarshal(f.Params, &params)
 		behavior := "allow"
-		if s.opts.ToolApprovals != nil && !s.opts.ToolApprovals[f.Request.Tool] {
+		if s.opts.ToolApprovals != nil && !s.opts.ToolApprovals[params.Tool] {
 			behavior = "deny"
 		}
-		resp["response"] = map[string]any{"behavior": behavior}
-	case "nekocode_question":
-		resp["response"] = map[string]any{"rejected": true}
+		result = map[string]any{"behavior": behavior}
+	case "question":
+		result = map[string]any{"rejected": true}
 	default:
 		return
 	}
-	s.send(map[string]any{"type": "control_response", "response": resp})
+	s.send(map[string]any{
+		"type":       "control_response",
+		"request_id": f.RequestID,
+		"ok":         true,
+		"result":     result,
+	})
 }
 
 // Send 提交一轮用户输入。uuid 需在同一会话内唯一。
@@ -753,14 +699,34 @@ func (s *Session) sendImageLocked(uuid, text string, images []string) error {
 	}
 	s.seenMu.Unlock()
 
-	if s.restoreModel != "" {
+	if err := s.ensureInitializedLocked(context.Background()); err != nil {
+		return err
+	}
+	if s.restoreModel != "" || s.restoreEffort != "" {
+		var model, effort *string
+		if s.restoreModel != "" {
+			value := s.restoreModel
+			model = &value
+		}
+		if s.restoreEffort != "" {
+			value := s.restoreEffort
+			effort = &value
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), modelTimeout)
-		err := s.setRuntimeModel(ctx, s.restoreModel)
+		err := s.setRuntimeSelection(ctx, model, effort)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("无法应用此对话保存的模型 %q: %w", s.restoreModel, err)
+			switch {
+			case s.restoreModel != "" && s.restoreEffort != "":
+				return fmt.Errorf("无法应用此对话保存的模型 %q 与思考强度 %q: %w", s.restoreModel, s.restoreEffort, err)
+			case s.restoreModel != "":
+				return fmt.Errorf("无法应用此对话保存的模型 %q: %w", s.restoreModel, err)
+			default:
+				return fmt.Errorf("无法应用此对话保存的思考强度 %q: %w", s.restoreEffort, err)
+			}
 		}
 		s.restoreModel = ""
+		s.restoreEffort = ""
 	}
 	if dedupe {
 		s.seenMu.Lock()
@@ -789,8 +755,8 @@ func (s *Session) sendImageLocked(uuid, text string, images []string) error {
 	s.Stats().Send(uuid)
 	if err := s.send(map[string]any{
 		"type":    "user",
-		"uuid":    uuid,
-		"message": map[string]any{"role": "user", "content": content},
+		"id":      uuid,
+		"content": content,
 	}); err != nil {
 		s.Stats().Died(err)
 		s.seenMu.Lock()
@@ -837,7 +803,7 @@ func (s *Session) startContextPolling() {
 			case <-s.ctxDone:
 				return
 			case <-ticker.C:
-				if s.stats.State() != StateIdle || !s.stats.Capability("context.snapshot") {
+				if s.stats.State() != StateIdle || !s.stats.Method("context.snapshot") {
 					continue
 				}
 				s.requestContext()
@@ -855,7 +821,7 @@ func (s *Session) requestContext() {
 	s.obsMu.Unlock()
 	if err := s.send(map[string]any{
 		"type": "control_request", "request_id": id,
-		"request": map[string]any{"subtype": "context.snapshot"},
+		"method": "context.snapshot",
 	}); err != nil {
 		s.obsMu.Lock()
 		delete(s.ctxPollIDs, id)
@@ -867,12 +833,7 @@ func (s *Session) requestContext() {
 // are namespaced by kind (obs-ctx-*, obs-run-*), so one handler serves both
 // context polling and per-run settlement.
 func (s *Session) observeControlResponse(f *wireFrame) {
-	// A control_response carries the correlation ID inside "response"; the
-	// top-level request_id is only used by control_request frames.
 	id := f.RequestID
-	if id == "" {
-		id = f.Response.RequestID
-	}
 	if id == "" {
 		return
 	}
@@ -882,17 +843,17 @@ func (s *Session) observeControlResponse(f *wireFrame) {
 		delete(s.controlReplies, id)
 		s.controlMu.Unlock()
 		if reply != nil {
-			msg := f.Response.Error
-			if f.Response.Subtype != "success" && msg == "" {
-				msg = "NekoCode 拒绝了控制请求"
+			var msg string
+			if !f.OK {
+				msg = firstNonEmpty(f.Error, "NekoCode 拒绝了控制请求")
 			}
-			reply <- controlResponse{Body: f.Response.Body, Error: msg}
+			reply <- controlResponse{Body: f.Result, Error: msg}
 		}
 		return
 	}
 	if strings.HasPrefix(id, "obs-run-") {
-		if f.Response.Subtype == "success" {
-			s.applyObservedResponse(id, f.Response.Body)
+		if f.OK {
+			s.applyObservedResponse(id, f.Result)
 		} else {
 			s.applyObservedResponse(id, nil)
 		}
@@ -908,7 +869,7 @@ func (s *Session) observeControlResponse(f *wireFrame) {
 	var body struct {
 		Context ContextSnapshot `json:"context"`
 	}
-	if f.Response.Subtype != "success" || json.Unmarshal(f.Response.Body, &body) != nil {
+	if !f.OK || json.Unmarshal(f.Result, &body) != nil {
 		return
 	}
 	if body.Context.Budget > 0 {
@@ -960,32 +921,49 @@ func (noopObserver) SessionID(string, map[string]any) {}
 func (noopObserver) TurnFinished(TurnRecord)          {}
 func (noopObserver) SessionExited(error, bool)        {}
 
-// FlexibleString decodes a JSON string or an object carrying a "model" field.
-// Protocol versions differ here: older servers report server.model as a plain
-// string, newer ones embed a ModelSelection object. Decoding the object into a
-// plain string fails the whole frame, which silently discarded the init frame
-// and with it every advertised capability.
-type FlexibleString string
-
-// UnmarshalJSON accepts both the string and the object form.
-func (f *FlexibleString) UnmarshalJSON(data []byte) error {
-	var text string
-	if err := json.Unmarshal(data, &text); err == nil {
-		*f = FlexibleString(text)
+// ensureInitializedLocked negotiates nekocode-headless/3 once before any
+// model.set or user frame, populating static metadata and callable methods.
+func (s *Session) ensureInitializedLocked(ctx context.Context) error {
+	if s.initialized || s.cmd == nil {
 		return nil
 	}
-	var selection struct {
-		Model string `json:"model"`
+	initCtx, cancel := context.WithTimeout(ctx, modelTimeout)
+	defer cancel()
+	var info struct {
+		ProtocolVersion string         `json:"protocol_version"`
+		Version         string         `json:"version"`
+		CWD             string         `json:"cwd"`
+		SessionID       string         `json:"session_id"`
+		Model           ModelSelection `json:"model"`
+		Methods         []string       `json:"methods"`
 	}
-	if err := json.Unmarshal(data, &selection); err != nil {
+	err := s.controlRequest(initCtx, "initialize", map[string]any{
+		"protocol_version": ProtocolVersion,
+	}, &info)
+	if err == nil && info.ProtocolVersion != ProtocolVersion {
+		err = fmt.Errorf("NekoCode 协议版本不兼容: got %q, want %q", info.ProtocolVersion, ProtocolVersion)
+	}
+	if err != nil {
+		s.Close()
 		return err
 	}
-	*f = FlexibleString(selection.Model)
+	if pinned := s.CurrentSession(); s.opts.PinSession && pinned != "" && info.SessionID != "" && info.SessionID != pinned {
+		s.Close()
+		return errors.New("NekoCode 返回的 session 与固定绑定不一致")
+	}
+	meta := map[string]any{
+		"model":            info.Model.Model,
+		"reasoning_effort": info.Model.ReasoningEffort,
+		"cwd":              info.CWD,
+		"version":          info.Version,
+		"methods":          toAnySlice(info.Methods),
+	}
+	// Do not persist an uncommitted session_id from initialize: a brand-new
+	// worker that only ran model.set has no saved session on disk yet.
+	s.stats.SetSession("", meta)
+	s.initialized = true
 	return nil
 }
-
-// String returns the decoded value.
-func (f FlexibleString) String() string { return string(f) }
 
 // reportDecodeError surfaces frames the host cannot understand instead of
 // dropping them without a trace.
@@ -1063,5 +1041,5 @@ func (s *Session) Interrupt(ctx context.Context, userID, runID string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return s.controlRequest(ctx, map[string]string{"subtype": "interrupt"}, nil)
+	return s.controlRequest(ctx, "interrupt", nil, nil)
 }

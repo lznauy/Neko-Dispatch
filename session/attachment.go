@@ -77,15 +77,25 @@ func PortableAttachmentName(raw string) (string, error) {
 	return name, nil
 }
 
-// Each send gets a new private directory under the actual worker cwd. A file
-// survives browser disconnects so resumed turns can still use its path.
+// Each send gets a new private directory under AttachmentDir (when configured)
+// so uploads never pollute the worker workspace; it falls back to the worker
+// cwd when AttachmentDir is unset. Files survive browser disconnects so
+// resumed turns and downloads can still use their paths.
 func (s *Session) sendAttachmentsLocked(id, text string, files []Attachment) error {
 	if len(files) == 0 {
 		return s.sendImageLocked(id, text, nil)
 	}
-	base := s.opts.Dir
-	if base == "" {
-		base = "."
+	base := s.opts.AttachmentDir
+	useAttachmentDir := base != ""
+	if useAttachmentDir {
+		if err := os.MkdirAll(base, 0700); err != nil {
+			return fmt.Errorf("创建附件目录失败: %w", err)
+		}
+	} else {
+		base = s.opts.Dir
+		if base == "" {
+			base = "."
+		}
 	}
 	dir, err := os.MkdirTemp(base, "attachments-")
 	if err != nil {
@@ -109,20 +119,28 @@ func (s *Session) sendAttachmentsLocked(id, text string, files []Attachment) err
 		if err != nil {
 			return fmt.Errorf("保存附件 %q 失败: %w", name, err)
 		}
-		rel, err := filepath.Rel(base, path)
-		if err != nil {
-			return err
-		}
 		absolute, err := filepath.Abs(path)
 		if err != nil {
 			return err
 		}
 		stored = append(stored, StoredAttachment{Name: name, Path: absolute, SHA256: digest})
+		var imagePath, fileRef string
+		if useAttachmentDir {
+			imagePath = absolute
+			fileRef = filepath.ToSlash(absolute)
+		} else {
+			rel, err := filepath.Rel(base, path)
+			if err != nil {
+				return err
+			}
+			imagePath = filepath.ToSlash(rel)
+			fileRef = imagePath
+		}
 		if isImage {
-			images = append(images, filepath.ToSlash(rel))
+			images = append(images, imagePath)
 			refs = append(refs, fmt.Sprintf("图片 %d：%s", len(images), name))
 		} else {
-			refs = append(refs, "文件："+strconv.Quote(filepath.ToSlash(rel)))
+			refs = append(refs, "文件："+strconv.Quote(fileRef))
 		}
 	}
 	if text != "" {

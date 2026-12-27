@@ -17,7 +17,7 @@ const (
 	StateDead     State = "dead"
 )
 
-// Usage mirrors result.nekocode_usage (the runtime Metrics snapshot).
+// Usage mirrors result.usage (the runtime Metrics snapshot).
 //
 // Only Turn* fields describe one finished turn, so they are the only values
 // safe to sum across turns. ContextTokens is a point-in-time snapshot and must
@@ -150,24 +150,25 @@ type TurnLive struct {
 
 // Snapshot summarizes one session. It never contains user content.
 type Snapshot struct {
-	SnapshotState SnapshotFileState `json:"snapshotState,omitempty"` // set by the dashboard when checking the session root
-	ChatID        string            `json:"chatId"`
-	SessionID     string            `json:"sessionId"`
-	Pid           int               `json:"pid"`
-	State         State             `json:"state"`
-	Model         string            `json:"model"`
-	CWD           string            `json:"cwd"`
-	Version       string            `json:"nekocodeVersion,omitempty"`
-	StartedAt     time.Time         `json:"startedAt"`
-	LastActivity  time.Time         `json:"lastActivityAt"`
-	Restarts      int               `json:"restarts"`
-	Turns         int               `json:"turns"`
-	FailedTurns   int               `json:"failedTurns"`
-	Tokens        TokenTotals       `json:"tokens"`
-	Context       *ContextSnapshot  `json:"context,omitempty"`
-	Current       *TurnLive         `json:"current,omitempty"`
-	Last          *TurnRecord       `json:"last,omitempty"`
-	ExitError     string            `json:"exitError,omitempty"`
+	SnapshotState   SnapshotFileState `json:"snapshotState,omitempty"` // set by the dashboard when checking the session root
+	ChatID          string            `json:"chatId"`
+	SessionID       string            `json:"sessionId"`
+	Pid             int               `json:"pid"`
+	State           State             `json:"state"`
+	Model           string            `json:"model"`
+	ReasoningEffort string            `json:"reasoningEffort,omitempty"`
+	CWD             string            `json:"cwd"`
+	Version         string            `json:"nekocodeVersion,omitempty"`
+	StartedAt       time.Time         `json:"startedAt"`
+	LastActivity    time.Time         `json:"lastActivityAt"`
+	Restarts        int               `json:"restarts"`
+	Turns           int               `json:"turns"`
+	FailedTurns     int               `json:"failedTurns"`
+	Tokens          TokenTotals       `json:"tokens"`
+	Context         *ContextSnapshot  `json:"context,omitempty"`
+	Current         *TurnLive         `json:"current,omitempty"`
+	Last            *TurnRecord       `json:"last,omitempty"`
+	ExitError       string            `json:"exitError,omitempty"`
 }
 
 const maxActivities = 64
@@ -177,18 +178,19 @@ const maxActivities = 64
 type Stats struct {
 	mu sync.RWMutex
 
-	state        State
-	startedAt    time.Time
-	lastActivity time.Time
-	restarts     int
-	resumed      bool
-	sessionID    string
-	model        string
-	cwd          string
-	version      string
-	pid          int
-	capabilities []string
-	exitError    string
+	state           State
+	startedAt       time.Time
+	lastActivity    time.Time
+	restarts        int
+	resumed         bool
+	sessionID       string
+	model           string
+	reasoningEffort string
+	cwd             string
+	version         string
+	pid             int
+	methods         []string
+	exitError       string
 
 	turns       int
 	failedTurns int
@@ -271,20 +273,23 @@ func (s *Stats) SetSession(id string, init map[string]any) {
 		if v, ok := init["model"].(string); ok && v != "" {
 			s.model = v
 		}
+		if v, ok := init["reasoning_effort"].(string); ok {
+			s.reasoningEffort = v
+		}
 		if v, ok := init["cwd"].(string); ok && v != "" {
 			s.cwd = v
 		}
-		if v, ok := init["nekocode_version"].(string); ok {
+		if v, ok := init["version"].(string); ok {
 			s.version = v
 		}
-		if raw, ok := init["capabilities"].([]any); ok {
-			caps := make([]string, 0, len(raw))
+		if raw, ok := init["methods"].([]any); ok {
+			methods := make([]string, 0, len(raw))
 			for _, item := range raw {
 				if value, ok := item.(string); ok {
-					caps = append(caps, value)
+					methods = append(methods, value)
 				}
 			}
-			s.capabilities = caps
+			s.methods = methods
 		}
 	}
 	if s.state == StateStarting {
@@ -301,23 +306,23 @@ func (s *Stats) BoundSession(id string, resumed bool) {
 	s.lastActivity = time.Now()
 }
 
-// Capability reports whether the subprocess advertised a capability.
-func (s *Stats) Capability(name string) bool {
+// Method reports whether the subprocess advertised a callable control method.
+func (s *Stats) Method(name string) bool {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	for _, c := range s.capabilities {
-		if c == name {
+	for _, m := range s.methods {
+		if m == name {
 			return true
 		}
 	}
 	return false
 }
 
-// Capabilities returns the capabilities advertised by the subprocess.
-func (s *Stats) Capabilities() []string {
+// Methods returns the callable control methods advertised by the subprocess.
+func (s *Stats) Methods() []string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]string(nil), s.capabilities...)
+	return append([]string(nil), s.methods...)
 }
 
 // CurrentPhase returns the phase of the turn in flight, including status
@@ -336,6 +341,13 @@ func (s *Stats) Model() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.model
+}
+
+// ReasoningEffort returns the effective reasoning effort reported by the subprocess.
+func (s *Stats) ReasoningEffort() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.reasoningEffort
 }
 
 // Send marks the start of a turn.
@@ -712,7 +724,7 @@ func (s *Stats) Snapshot(chatID string) Snapshot {
 	defer s.mu.RUnlock()
 	out := Snapshot{
 		ChatID: chatID, SessionID: s.sessionID, Pid: s.pid, State: s.state,
-		Model: s.model, CWD: s.cwd, Version: s.version, StartedAt: s.startedAt,
+		Model: s.model, ReasoningEffort: s.reasoningEffort, CWD: s.cwd, Version: s.version, StartedAt: s.startedAt,
 		LastActivity: s.lastActivity, Restarts: s.restarts,
 		Turns: s.turns, FailedTurns: s.failedTurns, Tokens: s.totals,
 		Context: cloneContextPtr(s.context), ExitError: s.exitError,

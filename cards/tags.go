@@ -86,6 +86,15 @@ func migrateCardMetadata(db *sql.DB) error {
 			return err
 		}
 	}
+	var effortColumn bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('conversation_models') WHERE name='reasoning_effort')").Scan(&effortColumn); err != nil {
+		return err
+	}
+	if !effortColumn {
+		if _, err := tx.Exec("ALTER TABLE conversation_models ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''"); err != nil {
+			return err
+		}
+	}
 	// Unbound tasks predating per-task defaults may have files in the daemon's cwd.
 	if !hasLegacyCWD {
 		cwd, err := os.Getwd()

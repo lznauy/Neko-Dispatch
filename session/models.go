@@ -4,18 +4,40 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
 
 type ModelOption struct {
-	Name  string `json:"name"`
-	Model string `json:"model"`
+	Name               string   `json:"name"`
+	Model              string   `json:"model"`
+	ReasoningEffort    string   `json:"reasoning_effort,omitempty"`
+	ReasoningEfforts   []string `json:"reasoning_efforts,omitempty"`
+	ReasoningSource    string   `json:"reasoning_source,omitempty"`
+	ReasoningReference string   `json:"reasoning_reference,omitempty"`
 }
 type ModelCatalog struct {
 	Models []ModelOption `json:"models"`
 	Active string        `json:"active"`
+}
+
+var validReasoningEfforts = []string{"auto", "none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// NormalizeReasoningEffort validates a conversation reasoning effort preference.
+// Empty string means "follow the model's configured default"; "auto" explicitly
+// overrides a non-empty model default to provider automatic.
+func NormalizeReasoningEffort(value string) (string, bool) {
+	if strings.TrimSpace(value) != value {
+		return "", false
+	}
+	if value == "" {
+		return "", true
+	}
+	effort := strings.ToLower(value)
+	return effort, slices.Contains(validReasoningEfforts, effort)
 }
 
 const modelTimeout = 8 * time.Second
@@ -40,7 +62,7 @@ type controlRejected string
 func (e controlRejected) Error() string { return string(e) }
 
 // Correlate management calls independently of best-effort observation polling.
-func (s *Session) controlRequest(ctx context.Context, request map[string]string, result any) error {
+func (s *Session) controlRequest(ctx context.Context, method string, params any, result any) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -50,7 +72,11 @@ func (s *Session) controlRequest(ctx context.Context, request map[string]string,
 	s.controlReplies[id] = reply
 	s.controlMu.Unlock()
 	defer func() { s.controlMu.Lock(); delete(s.controlReplies, id); s.controlMu.Unlock() }()
-	if err := s.send(map[string]any{"type": "control_request", "request_id": id, "request": request}); err != nil {
+	envelope := map[string]any{"type": "control_request", "request_id": id, "method": method}
+	if params != nil {
+		envelope["params"] = params
+	}
+	if err := s.send(envelope); err != nil {
 		return err
 	}
 	select {
@@ -69,11 +95,16 @@ func (s *Session) controlRequest(ctx context.Context, request map[string]string,
 	}
 }
 
-func (s *Session) setRuntimeModel(ctx context.Context, name string) error {
-	var selected struct {
-		Model string `json:"model"`
+func (s *Session) setRuntimeSelection(ctx context.Context, model, effort *string) error {
+	params := map[string]any{}
+	if model != nil {
+		params["model"] = *model
 	}
-	err := s.controlRequest(ctx, map[string]string{"subtype": "model.set", "model": name}, &selected)
+	if effort != nil {
+		params["reasoning_effort"] = *effort
+	}
+	var selected ModelSelection
+	err := s.controlRequest(ctx, "model.set", params, &selected)
 	if err == nil && selected.Model == "" {
 		err = errors.New("NekoCode 未确认模型")
 	}
@@ -87,13 +118,18 @@ func (s *Session) setRuntimeModel(ctx context.Context, name string) error {
 		return err
 	}
 	// A successful control reply can precede the first user turn and init frame.
-	s.stats.SetSession("", map[string]any{"model": selected.Model})
+	s.stats.SetSession("", map[string]any{"model": selected.Model, "reasoning_effort": selected.ReasoningEffort})
 	return nil
 }
 
 // ChangeModel keeps the peer acknowledgement and the durable choice ordered
 // with user frames. If persistence fails a replacement reloads the old choice.
 func (s *Session) ChangeModel(ctx context.Context, target string, save func() error) error {
+	return s.ChangeModelSelection(ctx, &target, nil, save)
+}
+
+// ChangeModelSelection updates the session's model and/or reasoning effort atomically.
+func (s *Session) ChangeModelSelection(ctx context.Context, model, effort *string, save func() error) error {
 	s.sendMu.Lock()
 	defer s.sendMu.Unlock()
 	if st := s.stats.State(); st == StateRunning || st == StateWaiting {
@@ -104,7 +140,17 @@ func (s *Session) ChangeModel(ctx context.Context, target string, save func() er
 	if err := s.awaitResume(ctx); err != nil {
 		return err
 	}
-	if err := s.setRuntimeModel(ctx, target); err != nil {
+	if err := s.ensureInitializedLocked(ctx); err != nil {
+		return err
+	}
+	// If this worker has not replayed its saved model preference yet and only
+	// reasoning effort is being updated, apply both together so the effort
+	// attaches to the conversation's model rather than NekoCode's active default.
+	if model == nil && s.restoreModel != "" {
+		m := s.restoreModel
+		model = &m
+	}
+	if err := s.setRuntimeSelection(ctx, model, effort); err != nil {
 		return err
 	}
 	if err := save(); err != nil {
@@ -112,5 +158,6 @@ func (s *Session) ChangeModel(ctx context.Context, target string, save func() er
 		return err
 	}
 	s.restoreModel = ""
+	s.restoreEffort = ""
 	return nil
 }

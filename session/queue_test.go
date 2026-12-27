@@ -22,20 +22,20 @@ func TestCoordinatorRunKeepsQueuedInputs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	read(`{"type":"system","subtype":"init","session_id":"sid","run_id":"review","user_message_uuid":"review","nekocode_source":{"kind":"task_completion","id":"plan"}}
-{"type":"assistant","message":{"content":[{"type":"tool_use","id":"call","name":"read"}]}}`)
+	read(`{"type":"system","subtype":"init","session_id":"sid","run_id":"review","input_id":"review","source":{"kind":"task_completion","id":"plan"}}
+{"type":"tool_use","id":"call","name":"read"}`)
 	snap := s.Snapshot("chat")
 	if snap.State != StateRunning || snap.Current == nil || snap.Current.UserUUID != "review" {
 		t.Fatalf("missing coordinator turn: %+v", snap)
 	}
-	read(`{"type":"result","session_id":"sid","run_id":"review","user_message_uuid":"review","result":"reviewed"}`)
+	read(`{"type":"result","session_id":"sid","run_id":"review","input_id":"review","ok":true,"stop_reason":"completed","result":"reviewed"}`)
 	snap = s.Snapshot("chat")
 	if snap.Last == nil || snap.Last.ID != "sid/review" || snap.Last.ToolCalls != 1 ||
 		snap.Current == nil || snap.Current.UserUUID != "first" || snap.Current.ToolCalls != 0 {
 		t.Fatalf("review consumed or contaminated first input: %+v", snap)
 	}
-	read(`{"type":"system","subtype":"init","session_id":"sid","run_id":"run_1","user_message_uuid":"first"}
-{"type":"result","session_id":"sid","run_id":"run_1","user_message_uuid":"first","result":"done"}`)
+	read(`{"type":"system","subtype":"init","session_id":"sid","run_id":"run_1","input_id":"first"}
+{"type":"result","session_id":"sid","run_id":"run_1","input_id":"first","ok":true,"stop_reason":"completed","result":"done"}`)
 	snap = s.Snapshot("chat")
 	if snap.Last.ID != "sid/run_1" || snap.Last.ToolCalls != 0 || snap.Current == nil || snap.Current.UserUUID != "second" {
 		t.Fatalf("user queue out of order: %+v", snap)
@@ -73,7 +73,7 @@ func TestContextResponseEnvelope(t *testing.T) {
 	s.markRequestLocked("obs-ctx-test")
 	s.obsMu.Unlock()
 	var frame wireFrame
-	if err := json.Unmarshal([]byte(`{"type":"control_response","response":{"subtype":"success","request_id":"obs-ctx-test","response":{"context":{"budget":100,"used":25}}}}`), &frame); err != nil {
+	if err := json.Unmarshal([]byte(`{"type":"control_response","request_id":"obs-ctx-test","ok":true,"result":{"context":{"budget":100,"used":25}}}`), &frame); err != nil {
 		t.Fatal(err)
 	}
 	s.observeControlResponse(&frame)
@@ -106,12 +106,12 @@ func TestSendRegistersTurnBeforeWriting(t *testing.T) {
 
 func TestObservationSettlementDoesNotEraseNextTurn(t *testing.T) {
 	s, pipe := newBufferedPipeSession(t)
-	s.Stats().SetSession("session-1", map[string]any{"capabilities": []any{"observe.run"}})
+	s.Stats().SetSession("session-1", map[string]any{"methods": []any{"observe.run"}})
 	s.Stats().Send("u1")
 	s.Stats().Started("run_1", "m1", "thinking")
 	s.Stats().ToolStarted("call1", "read", "path=/first")
 	s.Stats().Send("u2")
-	s.observe(&wireFrame{Type: "result", UserMessageUUID: "u1", RunID: "run_1"}, nil, nil)
+	s.observe(&wireFrame{Type: "result", InputID: "u1", RunID: "run_1", OK: true}, nil, nil)
 	s.Stats().Started("run_2", "m2", "thinking")
 	s.Stats().ToolStarted("call2", "shell", "command=second")
 	id := readObservationRequestID(t, json.NewDecoder(pipe))
@@ -167,9 +167,10 @@ func TestDelayedSettlementDoesNotReviveExitedSession(t *testing.T) {
 }
 
 func TestWaitDrainsPendingSettlementBeforeExit(t *testing.T) {
-	bin := writeFake(t, `read -r user
- echo '{"type":"system","subtype":"init","session_id":"sess","run_id":"run_1","capabilities":["observe.run"]}'
- echo '{"type":"result","user_message_uuid":"u1","run_id":"run_1","result":"done"}'
+	bin := writeFake(t, fakeInitReply("sess", `["observe.run"]`)+`
+ read -r user
+ echo '{"type":"system","subtype":"init","protocol_version":"nekocode-headless/3","session_id":"sess","run_id":"run_1","model":{"provider":"openai","model":"m"}}'
+ echo '{"type":"result","input_id":"u1","run_id":"run_1","ok":true,"stop_reason":"completed","result":"done"}'
  read -r observation
  exit 0`)
 	s := New(Options{Bin: bin}, nil)

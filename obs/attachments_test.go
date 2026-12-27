@@ -91,3 +91,99 @@ func TestDownloadUploadedAttachment(t *testing.T) {
 		t.Fatalf("invalid image preview: %d %v", preview.Code, preview.Header())
 	}
 }
+
+func TestPruneRemovesExpiredManagedAttachments(t *testing.T) {
+	store, _ := newTestStore(t)
+	attRoot := filepath.Join(t.TempDir(), "attachments")
+	store.SetAttachmentRoot(attRoot)
+
+	oldBatch := filepath.Join(attRoot, "chat-1", "attachments-old")
+	freshBatch := filepath.Join(attRoot, "chat-1", "attachments-fresh")
+	legacyBatch := filepath.Join(t.TempDir(), "attachments-legacy")
+	for _, dir := range []string{oldBatch, freshBatch, legacyBatch} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldFile := filepath.Join(oldBatch, "01-old.png")
+	freshFile := filepath.Join(freshBatch, "01-fresh.png")
+	legacyFile := filepath.Join(legacyBatch, "01-legacy.png")
+	for _, p := range []string{oldFile, freshFile, legacyFile} {
+		if err := os.WriteFile(p, []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTurn := sampleTurn("sid/old", time.Now().AddDate(0, 0, -100), false)
+	oldTurn.Attachments = []session.StoredAttachment{{Path: oldFile, Name: "old.png", SHA256: "a"}}
+	if err := store.insertTurnContext(t.Context(), "chat-1", oldTurn); err != nil {
+		t.Fatal(err)
+	}
+	legacyTurn := sampleTurn("sid/legacy", time.Now().AddDate(0, 0, -100), false)
+	legacyTurn.Attachments = []session.StoredAttachment{{Path: legacyFile, Name: "legacy.png", SHA256: "b"}}
+	if err := store.insertTurnContext(t.Context(), "chat-1", legacyTurn); err != nil {
+		t.Fatal(err)
+	}
+	freshTurn := sampleTurn("sid/fresh", time.Now(), false)
+	freshTurn.Attachments = []session.StoredAttachment{{Path: freshFile, Name: "fresh.png", SHA256: "c"}}
+	if err := store.insertTurnContext(t.Context(), "chat-1", freshTurn); err != nil {
+		t.Fatal(err)
+	}
+
+	store.Prune(90)
+
+	if _, err := os.Stat(oldBatch); !os.IsNotExist(err) {
+		t.Fatalf("expired managed attachment batch survived prune: %v", err)
+	}
+	if _, err := os.Stat(freshFile); err != nil {
+		t.Fatalf("fresh attachment batch was removed: %v", err)
+	}
+	if _, err := os.Stat(legacyFile); err != nil {
+		t.Fatalf("legacy workspace attachment outside attachmentRoot was removed: %v", err)
+	}
+
+	// Expired WeCom images under <attachmentRoot>/<route>/images/ are also pruned.
+	imgDir := filepath.Join(attRoot, "chat-1", "images")
+	if err := os.MkdirAll(imgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldImg := filepath.Join(imgDir, "old.jpg")
+	freshImg := filepath.Join(imgDir, "fresh.jpg")
+	for _, p := range []string{oldImg, freshImg} {
+		if err := os.WriteFile(p, []byte("jpg"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	past := time.Now().AddDate(0, 0, -100)
+	if err := os.Chtimes(oldImg, past, past); err != nil {
+		t.Fatal(err)
+	}
+	orphanOld := filepath.Join(attRoot, "chat-1", "attachments-orphan-old")
+	orphanFresh := filepath.Join(attRoot, "chat-1", "attachments-orphan-fresh")
+	for _, dir := range []string{orphanOld, orphanFresh} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "01-x.txt"), []byte("x"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(orphanOld, past, past); err != nil {
+		t.Fatal(err)
+	}
+	store.Prune(90)
+	if _, err := os.Stat(oldImg); !os.IsNotExist(err) {
+		t.Fatalf("expired wecom image survived prune: %v", err)
+	}
+	if _, err := os.Stat(freshImg); err != nil {
+		t.Fatalf("fresh wecom image was removed: %v", err)
+	}
+	if _, err := os.Stat(orphanOld); !os.IsNotExist(err) {
+		t.Fatalf("expired orphan attachment batch survived prune: %v", err)
+	}
+	if _, err := os.Stat(orphanFresh); err != nil {
+		t.Fatalf("fresh orphan attachment batch was removed: %v", err)
+	}
+	if _, err := os.Stat(freshFile); err != nil {
+		t.Fatalf("referenced fresh attachment batch was removed: %v", err)
+	}
+}

@@ -1,6 +1,6 @@
 # NekoDispatch
 
-**English** · [简体中文](README.zh-CN.md) · [v0.3.6 release notes](docs/releases/v0.3.6.md)
+**English** · [简体中文](README.zh-CN.md) · [v0.3.7 release notes](docs/releases/v0.3.7.md)
 
 NekoDispatch is a self-hosted task dashboard for NekoCode. Pick a repository in your browser and ask an agent to read code, edit files, or write a report. NekoCode runs on your host. Dispatch routes each request to its workspace and keeps the conversation, execution result, and delivery status together.
 
@@ -30,7 +30,7 @@ curl -fsSL https://raw.githubusercontent.com/lznauy/wecom-bot/main/install.sh | 
 nekodispatch -obs-addr 127.0.0.1:8766 -obs-chat
 ```
 
-To pin a release, replace `| sh` with `| sh -s -- v0.3.6`, substituting the tag you want. The `-obs-chat` flag enables writes for this local dashboard.
+To pin a release, replace `| sh` with `| sh -s -- v0.3.7`, substituting the tag you want. The `-obs-chat` flag enables writes for this local dashboard.
 
 ### Build from source
 
@@ -58,7 +58,7 @@ You only need a browser and a configured NekoCode runtime for this walkthrough. 
 | Choice | Where to set it | What it controls |
 | --- | --- | --- |
 | Workspace | New task | The directory where the agent works. Conversations on a task share files and keep separate chat histories. Several tasks can use the same custom workspace. |
-| Role and model | Conversation toolbar | Choose a workspace first to discover its project roles. Switch roles or models while the conversation is idle to apply the change on the next turn. |
+| Role, model, and reasoning effort | Conversation toolbar | Choose a workspace first to discover its project roles. Switch roles, models, or reasoning effort (when supported by the active model) while the conversation is idle to apply the change on the next turn. |
 | Task template | Templates and roles | Save a prompt with a global role that can run independently. Run it manually or reference it from a schedule or event rule. Dispatch records the template version when it queues each run. |
 | Connection and trigger rule | Triggers and connections | A connection holds the settings for a bot or external service. A rule selects the messages or events to handle, the workspace, and the instructions. A dashboard-only schedule can run on its own. |
 

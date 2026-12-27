@@ -125,6 +125,9 @@ func (r *Router) cleanDeletedRoutes(ctx context.Context, c cards.Card, targets m
 		if err := r.store.DeleteCardHistory(ctx, route); err != nil {
 			return err
 		}
+		if err := r.removeAttachmentDir(route); err != nil {
+			return err
+		}
 	}
 	if err := r.forgetDeleted(targets); err != nil {
 		return err

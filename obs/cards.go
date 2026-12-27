@@ -25,7 +25,7 @@ type CardActions struct {
 	DefaultWorkspace   func() (string, bool)
 	Models             func(context.Context) (session.ModelCatalog, error)
 	SetRole            func(context.Context, string, string, cards.AgentRole) error
-	SetModel           func(context.Context, string, string, string) error
+	SetModel           func(context.Context, string, string, *string, *string) (cards.ConversationModel, error)
 	BoundSession       func(string) (string, error)
 	DeleteConversation func(context.Context, string, string, string) error
 	NewConversation    func(context.Context, string, string, string, cards.AgentRole) (cards.Conversation, error)

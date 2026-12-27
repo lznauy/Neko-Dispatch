@@ -4,11 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"nekodispatch/session"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
-	"nekodispatch/session"
 
 	"nekodispatch/wecom"
 )
@@ -152,7 +152,17 @@ func TestTrailingMentionDoesNotPolluteFileCommand(t *testing.T) {
 func TestMentionsAreFilteredBeforePlainHeadlessDelivery(t *testing.T) {
 	root := t.TempDir()
 	bin := filepath.Join(root, "fake-nekocode")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\nwhile IFS= read -r line; do printf '%s\\n' \"$line\" >> received.ndjson; done\n"), 0700); err != nil {
+	if err := os.WriteFile(bin, []byte(`#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$line" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+      printf '{"type":"control_response","request_id":"%s","ok":true,"result":{"protocol_version":"nekocode-headless/3","session_id":"s-mention","model":{"provider":"openai","model":"test"},"methods":[]}}\n' "$id"
+      continue ;;
+  esac
+  printf '%s\n' "$line" >> received.ndjson
+done
+`), 0700); err != nil {
 		t.Fatal(err)
 	}
 	r := New(Options{BotNames: testMentionNames, Session: session.Options{Bin: bin}, WorkDirBase: filepath.Join(root, "work"), DataDir: filepath.Join(root, "data")}, nil)
@@ -174,16 +184,14 @@ func TestMentionsAreFilteredBeforePlainHeadlessDelivery(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	var frame struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
+		Content string `json:"content"`
 	}
 	if err := json.Unmarshal(raw, &frame); err != nil {
 		t.Fatalf("no headless input: %q %v", raw, err)
 	}
 	want := "分析 `@literal`，联系 dev@example.com\n\n[引用消息，仅作背景]\n引用说明"
-	if frame.Message.Content != want {
-		t.Fatalf("unfiltered headless content: %q", frame.Message.Content)
+	if frame.Content != want {
+		t.Fatalf("unfiltered headless content: %q", frame.Content)
 	}
 }
 

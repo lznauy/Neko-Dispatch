@@ -13,7 +13,7 @@ func TestRejectedInputDoesNotLeaveRunningTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	var frame wireFrame
-	if err := json.Unmarshal([]byte(`{"type":"system","subtype":"error","error":"empty user message","rejected_uuid":"bad"}`), &frame); err != nil {
+	if err := json.Unmarshal([]byte(`{"type":"system","subtype":"error","error":"empty user message","input_id":"bad"}`), &frame); err != nil {
 		t.Fatal(err)
 	}
 	var notice string
@@ -50,7 +50,7 @@ func TestRejectedQueuedInputDoesNotCorruptRunningTurn(t *testing.T) {
 	s.Stats().Started("run_1", "m", "thinking")
 	s.Stats().ToolStarted("call1", "read", "path=/first")
 	var frame wireFrame
-	json.Unmarshal([]byte(`{"type":"system","subtype":"error","error":"input queue full","rejected_uuid":"rejected"}`), &frame)
+	json.Unmarshal([]byte(`{"type":"system","subtype":"error","error":"input queue full","input_id":"rejected"}`), &frame)
 	s.observe(&frame, nil, nil)
 	s.Stats().Finish(TurnRecord{UserUUID: "running", RunID: "run_1"})
 	snap := s.Snapshot("chat")
@@ -66,7 +66,7 @@ func TestFinalRepliesDoNotWaitForObservation(t *testing.T) {
 	s, pipe := newBufferedPipeSession(t)
 	requests := json.NewDecoder(pipe)
 	defer s.Close()
-	s.Stats().SetSession("s", map[string]any{"capabilities": []any{"observe.run"}})
+	s.Stats().SetSession("s", map[string]any{"methods": []any{"observe.run"}})
 	var replies []string
 	handler := func(final bool, text string) {
 		if final {
@@ -75,14 +75,14 @@ func TestFinalRepliesDoNotWaitForObservation(t *testing.T) {
 	}
 	s.Stats().Send("u1")
 	s.Stats().Started("run_1", "m", "thinking")
-	s.observe(&wireFrame{Type: "result", RunID: "run_1", Result: "first"}, nil, handler)
+	s.observe(&wireFrame{Type: "result", RunID: "run_1", OK: true, Result: json.RawMessage(`"first"`)}, nil, handler)
 	if len(replies) != 1 || replies[0] != "first" {
 		t.Fatalf("first reply delayed by observation: %v", replies)
 	}
 	s.Stats().Send("u2")
 	// Host observation requests remain distinct even if the runtime repeats a run ID.
 	s.Stats().Started("run_1", "m", "thinking")
-	s.observe(&wireFrame{Type: "result", RunID: "run_1", Result: "second"}, nil, handler)
+	s.observe(&wireFrame{Type: "result", RunID: "run_1", OK: true, Result: json.RawMessage(`"second"`)}, nil, handler)
 	first := readObservationRequestID(t, requests)
 	second := readObservationRequestID(t, requests)
 	if first == second || s.pendingRunCount() != 2 {
@@ -106,15 +106,15 @@ func TestMissingMessageIDGetsCorrelatableWireUUID(t *testing.T) {
 	}
 	frames := readAllFramesAfterClose(t, s, pr)
 	var frame struct {
-		UUID string `json:"uuid"`
+		ID string `json:"id"`
 	}
 	if err := json.Unmarshal(frames[0], &frame); err != nil {
 		t.Fatal(err)
 	}
-	if frame.UUID == "" {
+	if frame.ID == "" {
 		t.Fatal("missing msgid left input uncorrelatable")
 	}
-	rejection := wireFrame{Type: "system", Subtype: "error", RejectedUUID: &frame.UUID, Error: "queue full"}
+	rejection := wireFrame{Type: "system", Subtype: "error", InputID: frame.ID, Error: "queue full"}
 	s.observe(&rejection, nil, nil)
 	if s.Stats().State() != StateIdle {
 		t.Fatal("generated UUID did not clear rejected turn")

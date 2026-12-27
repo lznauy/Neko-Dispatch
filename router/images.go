@@ -7,16 +7,17 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"nekodispatch/wecom"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
-	"nekodispatch/wecom"
 )
 
-// saveImages downloads attachments in order and returns workspace-relative
-// paths for headless image blocks. With no attachments it returns nil.
+// saveImages downloads attachments in order and returns absolute paths inside
+// the conversation's managed attachment directory for headless image blocks.
+// With no attachments it returns nil.
 func (r *Router) saveImages(ctx context.Context, chatID, messageID string, images []wecom.Image) ([]string, error) {
 	var paths []string
 	for i, image := range images {
@@ -24,18 +25,18 @@ func (r *Router) saveImages(ctx context.Context, chatID, messageID string, image
 		if len(images) > 1 && imageID != "" {
 			imageID = fmt.Sprintf("%s-%d", imageID, i+1)
 		}
-		rel, err := r.saveImage(ctx, chatID, imageID, image)
+		path, err := r.saveImage(ctx, chatID, imageID, image)
 		if err != nil {
 			return nil, fmt.Errorf("image %d/%d: %w", i+1, len(images), err)
 		}
-		paths = append(paths, rel)
+		paths = append(paths, path)
 	}
 	return paths, nil
 }
 
-// saveImage 下载 CDN 图片到会话工作区 images/ 下，返回相对工作区的路径。
+// saveImage 下载 CDN 图片到会话附件目录 images/ 下，返回该图片的绝对路径。
 func (r *Router) saveImage(ctx context.Context, chatID, imageID string, image wecom.Image) (string, error) {
-	base, err := r.messageDir(ctx, chatID, "")
+	base, err := r.attachmentDir(chatID)
 	if err != nil {
 		return "", err
 	}
@@ -44,7 +45,7 @@ func (r *Router) saveImage(ctx context.Context, chatID, imageID string, image we
 		return "", err
 	}
 	defer root.Close()
-	if err := root.MkdirAll("images", 0755); err != nil {
+	if err := root.MkdirAll("images", 0700); err != nil {
 		return "", err
 	}
 	dir, err := root.OpenRoot("images")
@@ -118,6 +119,7 @@ func (r *Router) saveImage(ctx context.Context, chatID, imageID string, image we
 	if err := dir.Rename(tmpName, filepath.Base(rel)); err != nil {
 		return "", err
 	}
-	log.Printf("[router] image saved for %s: %s (%d bytes, decrypted)", chatID, rel, len(plain))
-	return rel, nil
+	fullPath := filepath.Join(base, rel)
+	log.Printf("[router] image saved for %s: %s (%d bytes, decrypted)", chatID, fullPath, len(plain))
+	return fullPath, nil
 }

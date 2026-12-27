@@ -156,6 +156,17 @@ func (r *Registry) SetConversationRole(ctx context.Context, key, id string, role
 	if !available {
 		return errors.New("当前对话无法更换角色")
 	}
+	var oldModel string
+	manual, err := readManualRole(tx.QueryRowContext(ctx, "SELECT "+manualRoleFields+" FROM "+manualRoleTables+" JOIN conversation_roles cr ON cr.role_id=a.id WHERE cr.route=? AND cr.card_id=?", key, id))
+	if err == nil {
+		oldModel = manual.Model
+	} else if errors.Is(err, sql.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, "SELECT model FROM conversation_role_packages WHERE route=? AND card_id=?", key, id).Scan(&oldModel); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	} else {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM conversation_role_packages WHERE route=? AND card_id=?", key, id); err != nil {
 		return err
 	}
@@ -164,6 +175,16 @@ func (r *Registry) SetConversationRole(ctx context.Context, key, id string, role
 	}
 	if err := r.bindConversationRole(ctx, tx, key, id, role); err != nil {
 		return err
+	}
+	// Reset reasoning effort whenever the role's model override changes so an
+	// effort chosen for one model cannot be replayed against another model.
+	if oldModel != role.Model {
+		if _, err := tx.ExecContext(ctx, "UPDATE conversation_models SET reasoning_effort='' WHERE route=? AND card_id=?", key, id); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM conversation_models WHERE route=? AND card_id=? AND model='' AND reasoning_effort=''", key, id); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }

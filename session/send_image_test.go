@@ -52,21 +52,19 @@ func TestSendImageSerializesBlocks(t *testing.T) {
 		t.Fatalf("frames = %d, want 1", len(frames))
 	}
 	var parsed struct {
-		Message struct {
-			Content []map[string]any `json:"content"`
-		} `json:"message"`
+		Content []map[string]any `json:"content"`
 	}
 	if err := json.Unmarshal(frames[0], &parsed); err != nil {
 		t.Fatal(err)
 	}
-	if len(parsed.Message.Content) != 2 {
-		t.Fatalf("blocks = %v", parsed.Message.Content)
+	if len(parsed.Content) != 2 {
+		t.Fatalf("blocks = %v", parsed.Content)
 	}
-	if parsed.Message.Content[0]["type"] != "text" || parsed.Message.Content[1]["type"] != "image" {
-		t.Fatalf("blocks = %v", parsed.Message.Content)
+	if parsed.Content[0]["type"] != "text" || parsed.Content[1]["type"] != "image" {
+		t.Fatalf("blocks = %v", parsed.Content)
 	}
-	if parsed.Message.Content[1]["path"] != "images/shot.jpg" {
-		t.Fatalf("image path = %v", parsed.Message.Content[1]["path"])
+	if parsed.Content[1]["path"] != "images/shot.jpg" {
+		t.Fatalf("image path = %v", parsed.Content[1]["path"])
 	}
 }
 
@@ -78,15 +76,13 @@ func TestSendImageOnlySkipsEmptyTextBlock(t *testing.T) {
 	}
 	frames := readAllFramesAfterClose(t, s, pr)
 	var parsed struct {
-		Message struct {
-			Content []map[string]any `json:"content"`
-		} `json:"message"`
+		Content []map[string]any `json:"content"`
 	}
 	if err := json.Unmarshal(frames[0], &parsed); err != nil {
 		t.Fatal(err)
 	}
-	if len(parsed.Message.Content) != 1 || parsed.Message.Content[0]["type"] != "image" {
-		t.Fatalf("blocks = %v", parsed.Message.Content)
+	if len(parsed.Content) != 1 || parsed.Content[0]["type"] != "image" {
+		t.Fatalf("blocks = %v", parsed.Content)
 	}
 }
 
@@ -98,16 +94,14 @@ func TestSendKeepsPlainStringWhenNoImages(t *testing.T) {
 	}
 	frames := readAllFramesAfterClose(t, s, pr)
 	var parsed struct {
-		Message struct {
-			Content json.RawMessage `json:"content"`
-		} `json:"message"`
+		Content json.RawMessage `json:"content"`
 	}
 	if err := json.Unmarshal(frames[0], &parsed); err != nil {
 		t.Fatal(err)
 	}
 	var text string
-	if err := json.Unmarshal(parsed.Message.Content, &text); err != nil {
-		t.Fatalf("content should stay a plain string: %v (%s)", err, string(parsed.Message.Content))
+	if err := json.Unmarshal(parsed.Content, &text); err != nil {
+		t.Fatalf("content should stay a plain string: %v (%s)", err, string(parsed.Content))
 	}
 	if text != "纯文本" {
 		t.Fatalf("text = %q", text)

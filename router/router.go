@@ -506,6 +506,12 @@ func (r *Router) sessionWithPolicy(ctx context.Context, chatID, expectedID strin
 		return nil, fmt.Errorf("工作目录不可用: %w", err)
 	}
 	opts.Dir = dir
+	attachDir, err := r.attachmentDir(chatID)
+	if err != nil {
+		r.mu.Unlock()
+		return nil, fmt.Errorf("附件目录不可用: %w", err)
+	}
+	opts.AttachmentDir = attachDir
 	// The peer decides whether the requested session can be recovered.
 	bindings, err := r.SessionBindings()
 	resumed := bindings[chatID]
@@ -520,14 +526,21 @@ func (r *Router) sessionWithPolicy(ctx context.Context, chatID, expectedID strin
 		return nil, err
 	}
 	if registry := r.opts.Cards; registry != nil {
-		opts.ModelPreference, err = registry.ModelPreference(ctx, chatID, expectedID)
+		pref, err := registry.ConversationModelPreference(ctx, chatID, expectedID)
 		if err != nil {
 			r.mu.Unlock()
 			return nil, err
 		}
+		opts.ModelPreference = pref.Model
+		opts.ReasoningEffortPreference = pref.ReasoningEffort
 	}
 	if policy.Model != "" {
 		opts.ModelPreference = policy.Model
+		// Source-driven runs (WeCom template, schedule, webhook, handoff) that
+		// override the model must not inherit an unrelated manual effort setting.
+		if inbound || inputID != "" {
+			opts.ReasoningEffortPreference = ""
+		}
 	}
 	if reg := r.opts.Cards; reg != nil && (inbound || inputID != "") {
 		if err := reg.SetConversationRolePackage(ctx, chatID, expectedID, policy); err != nil {

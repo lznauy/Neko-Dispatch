@@ -19,8 +19,14 @@ func TestHistoryCardStartsOneProcessAcrossDashboardRequests(t *testing.T) {
 [ "$2" = "--resume" ] && [ "$3" = "sid" ] || exit 2
 echo '{"type":"system","subtype":"session_bound","session_id":"sid"}'
 while IFS= read -r input; do
-  echo '{"type":"system","subtype":"init","session_id":"sid"}'
-  echo '{"type":"result","session_id":"sid","result":"card answer"}'
+  case "$input" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$input" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+      printf '{"type":"control_response","request_id":"%s","ok":true,"result":{"protocol_version":"nekocode-headless/3","session_id":"sid","model":{"provider":"openai","model":"test"},"methods":[]}}\n' "$id"
+      continue ;;
+  esac
+  echo '{"type":"system","subtype":"init","protocol_version":"nekocode-headless/3","session_id":"sid","model":{"provider":"openai","model":"test"}}'
+  echo '{"type":"result","session_id":"sid","ok":true,"stop_reason":"completed","result":"card answer"}'
 done
 `), 0700); err != nil {
 		t.Fatal(err)

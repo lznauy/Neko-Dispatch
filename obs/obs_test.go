@@ -107,7 +107,7 @@ func TestLiveRegistryAndSessionDetail(t *testing.T) {
 	store, live := newTestStore(t)
 	stats := session.NewStats()
 	stats.Start(1234, true, 0)
-	stats.SetSession("sess-x", map[string]any{"model": "m2", "cwd": "/w", "nekocode_version": "v1"})
+	stats.SetSession("sess-x", map[string]any{"model": "m2", "cwd": "/w", "version": "v1"})
 	stats.ContextUpdated(session.ContextSnapshot{
 		Budget: 1000, Used: 250, Segments: []session.ContextSegment{{Key: "system", Label: "系统提示", Tokens: 200, Tone: "muted"}},
 	})

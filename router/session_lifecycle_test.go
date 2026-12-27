@@ -31,9 +31,12 @@ if [ "$2" = "--resume" ]; then
     id=new
   fi
 fi
+read -r init_req || exit 1
+req_id=$(printf '%s' "$init_req" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+printf '{"type":"control_response","request_id":"%s","ok":true,"result":{"protocol_version":"nekocode-headless/3","session_id":"%s","model":{"provider":"openai","model":"test"},"methods":[]}}\n' "$req_id" "$id"
 read -r input || exit 1
-echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"$id\",\"run_id\":\"run_1\"}"
-echo "{\"type\":\"result\",\"session_id\":\"$id\",\"run_id\":\"run_1\"}"
+echo "{\"type\":\"system\",\"subtype\":\"init\",\"protocol_version\":\"nekocode-headless/3\",\"session_id\":\"$id\",\"run_id\":\"run_1\",\"model\":{\"provider\":\"openai\",\"model\":\"test\"}}"
+echo "{\"type\":\"result\",\"session_id\":\"$id\",\"run_id\":\"run_1\",\"ok\":true,\"stop_reason\":\"completed\"}"
 exec cat >/dev/null
 `
 	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {

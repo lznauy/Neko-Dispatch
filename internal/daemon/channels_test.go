@@ -143,13 +143,17 @@ func TestConfiguredBotsRouteIndependentConversations(t *testing.T) {
 	script := `#!/bin/sh
 while IFS= read -r frame; do
   case "$frame" in
+    *'"method":"initialize"'*)
+      id=$(printf '%s' "$frame" | grep -o '"request_id":"[^"]*"' | head -1 | cut -d'"' -f4)
+      printf '{"type":"control_response","request_id":"%s","ok":true,"result":{"protocol_version":"nekocode-headless/3","session_id":"session-%s","model":{"provider":"openai","model":"test"},"methods":[]}}\n' "$id" "$$"
+      continue ;;
     *'@'*) result=bad-mention ;;
     *'work-one'*) result=reply-one ;;
     *'review-instruction'*'work-two'*) result=reply-two ;;
     *) continue ;;
   esac
-  echo "{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-$$\"}"
-  echo "{\"type\":\"result\",\"session_id\":\"session-$$\",\"result\":\"$result\"}"
+  echo "{\"type\":\"system\",\"subtype\":\"init\",\"protocol_version\":\"nekocode-headless/3\",\"session_id\":\"session-$$\",\"model\":{\"provider\":\"openai\",\"model\":\"test\"}}"
+  echo "{\"type\":\"result\",\"session_id\":\"session-$$\",\"ok\":true,\"stop_reason\":\"completed\",\"result\":\"$result\"}"
 done
 `
 	if err = os.WriteFile(bin, []byte(script), 0700); err != nil {

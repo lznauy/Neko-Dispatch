@@ -514,11 +514,13 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 				}
 				detail.RoleModel = policy.Model
 			}
-			detail.ModelPreference, err = s.cards.ModelPreference(r.Context(), chatID, c.ID)
+			pref, err := s.cards.ConversationModelPreference(r.Context(), chatID, c.ID)
 			if err != nil {
 				writeError(w, 503, "无法读取对话模型")
 				return
 			}
+			detail.ModelPreference = pref.Model
+			detail.ReasoningEffortPreference = pref.ReasoningEffort
 			if s.actions.BoundSession != nil {
 				if id, bindErr := s.actions.BoundSession(chatID); bindErr == nil && id != "" {
 					detail.SessionID = id

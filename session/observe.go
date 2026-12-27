@@ -60,7 +60,7 @@ func (s *Session) beginRunObservation(rec TurnRecord, onFrame Handler) {
 	// Chat delivery follows the result stream. Observability may settle later
 	// or out of order, but must never delay or reorder user-facing replies.
 	rec = deliverReply(onFrame, rec, s.takeReply(rec.UserUUID))
-	if rec.RunID == "" || !s.Stats().Capability("observe.run") {
+	if rec.RunID == "" || !s.Stats().Method("observe.run") {
 		s.completeTurn(rec)
 		return
 	}
@@ -72,7 +72,7 @@ func (s *Session) beginRunObservation(rec TurnRecord, onFrame Handler) {
 	s.obsMu.Unlock()
 	if err := s.send(map[string]any{
 		"type": "control_request", "request_id": id,
-		"request": map[string]any{"subtype": "observe.run", "run_id": rec.RunID},
+		"method": "observe.run", "params": map[string]any{"run_id": rec.RunID},
 	}); err != nil {
 		s.settleRun(pending, rec)
 		return
@@ -159,7 +159,7 @@ func (s *Session) completeTurn(rec TurnRecord) TurnRecord {
 }
 
 // applyObservedResponse merges an observe.run response into the pending turn.
-// The payload was decoded from the envelope's inner "response.response" body.
+// The payload was decoded from the control_response "result" body.
 // Correlation uses the request ID rather than the run ID echoed by the runtime.
 func (s *Session) applyObservedResponse(requestID string, body json.RawMessage) {
 	s.obsMu.Lock()
@@ -178,7 +178,7 @@ func (s *Session) applyObservedResponse(requestID string, body json.RawMessage) 
 }
 
 // mergeObserved fills a result-frame record with the run store's settled data.
-// result.nekocode_usage remains authoritative for tokens (the observation
+// result.usage remains authoritative for tokens (the observation
 // carries no per-run token split).
 func mergeObserved(base TurnRecord, observed observedRun) TurnRecord {
 	out := base

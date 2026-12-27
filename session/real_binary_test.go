@@ -42,7 +42,7 @@ func TestRealBinaryEndToEnd(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	snap := s.Snapshot("c")
-	t.Logf("turns=%d state=%s observeCap=%v", snap.Turns, snap.State, s.Stats().Capability("observe.run"))
+	t.Logf("turns=%d state=%s observeMethod=%v", snap.Turns, snap.State, s.Stats().Method("observe.run"))
 	if snap.Last != nil {
 		t.Logf("last duration=%d tools=%d activities=%d tokens in=%d out=%d",
 			snap.Last.DurationMS, snap.Last.ToolCalls, len(snap.Last.Activities),
@@ -59,8 +59,8 @@ func TestRealBinaryEndToEnd(t *testing.T) {
 	if snap.Turns == 0 {
 		t.Fatal("no turn settled from the real binary")
 	}
-	if !s.Stats().Capability("observe.run") {
-		t.Fatalf("real binary did not advertise observe.run; caps=%v", s.Stats().Capabilities())
+	if !s.Stats().Method("observe.run") {
+		t.Fatalf("real binary did not advertise observe.run; methods=%v", s.Stats().Methods())
 	}
 	if snap.Last == nil || snap.Last.DurationMS == 0 {
 		t.Fatalf("turn has no settled data: %+v", snap.Last)
@@ -71,11 +71,11 @@ type recordingObserver struct{ log func(string) }
 
 func (o *recordingObserver) SessionStarted(int, bool) {}
 func (o *recordingObserver) SessionID(id string, init map[string]any) {
-	caps, _ := init["capabilities"].([]any)
-	o.log(fmt.Sprintf("SessionID %s caps=%d", id, len(caps)))
-	for _, c := range caps {
-		if s, ok := c.(string); ok && (s == "observe.run" || s == "context.snapshot") {
-			o.log("  cap " + s)
+	methods, _ := init["methods"].([]any)
+	o.log(fmt.Sprintf("SessionID %s methods=%d", id, len(methods)))
+	for _, m := range methods {
+		if s, ok := m.(string); ok && (s == "observe.run" || s == "context.snapshot") {
+			o.log("  method " + s)
 		}
 	}
 }
